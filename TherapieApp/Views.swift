@@ -226,7 +226,14 @@ struct RootView: View {
     }
     private var presentationRequestKey: String {
         let flags = [showPermissions, store.notificationSession, store.notificationAIHub, store.notificationShowers, store.notificationWidgetSetup, store.notificationRoutines, store.notificationReminders, store.notificationTherapy, store.notificationMood, store.openEnergyReview, store.notificationQuietCenter, store.notificationTasks]
-        return (store.notificationApplePage ?? "") + flags.map { $0 ? "1" : "0" }.joined() + (store.pendingGuidedCheckIn?.id.uuidString ?? "") + (store.notificationTaskID?.uuidString ?? "") + (store.notificationRoutineID?.uuidString ?? "")
+        let flagKey = flags.map { $0 ? "1" : "0" }.joined()
+        let parts: [String] = [
+            store.notificationApplePage ?? "", flagKey,
+            store.pendingGuidedCheckIn?.id.uuidString ?? "",
+            store.notificationTaskID?.uuidString ?? "",
+            store.notificationRoutineID?.uuidString ?? ""
+        ]
+        return parts.joined()
     }
 
     /// Routes an intent stored before the UI existed (alarm stop, alarm button, shortcut).
