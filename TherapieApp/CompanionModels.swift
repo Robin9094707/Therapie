@@ -93,6 +93,9 @@ struct DailyRoutine: Codable, Equatable, Identifiable {
     var snoozeMinutes: Int?
     var maxSnoozes: Int?
     var alarmTitle: String?
+    var everydayMoment: EverydayMoment?
+    var everydayExcludedDays: [Date]?
+    var everydayWorkdayOnly: Bool?
 }
 
 enum RoutineOutcome: String, Codable, Hashable { case done, skipped }
@@ -154,8 +157,11 @@ struct RoutineReminderSlot: Identifiable, Equatable {
     var id: String { "therapy.routine.\(occurrence.id).\(Int(fireAt.timeIntervalSince1970))" }
 }
 enum RoutinePlanner {
-    static func active(_ routine: DailyRoutine, settings: CompanionSettings, at date: Date) -> Bool {
-        routine.enabled && RoutineRecurrence.includes(routine, date: date) && !(routine.pausedUntil.map { $0 > date } ?? false) && !(routine.pauseOnVacation && (settings.vacationUntil.map { $0 > date } ?? false))
+    static func active(_ routine: DailyRoutine, settings: CompanionSettings, at date: Date, calendar: Calendar = .current) -> Bool {
+        routine.enabled && RoutineRecurrence.includes(routine, date: date, calendar: calendar)
+            && !(routine.everydayExcludedDays ?? []).contains(where: { calendar.isDate($0, inSameDayAs: date) })
+            && !(routine.pausedUntil.map { $0 > date } ?? false)
+            && !(routine.pauseOnVacation && (settings.vacationUntil.map { $0 > date } ?? false))
     }
     static func resolved(_ occurrence: RoutineOccurrence, completions: [RoutineCompletion]) -> Bool {
         completions.contains { $0.routineID == occurrence.routineID && $0.timeID == occurrence.timeID && $0.scheduledAt == occurrence.scheduledAt }
@@ -170,7 +176,7 @@ enum RoutinePlanner {
                 for time in routine.times where time.weekdays.contains(weekday) {
                     let clock = time.clock(weekday: weekday)
                     guard let due = calendar.date(bySettingHour: clock.hour, minute: clock.minute, second: 0, of: day, matchingPolicy: .nextTime, repeatedTimePolicy: .first, direction: .forward),
-                          calendar.isDate(due, inSameDayAs: day), active(routine, settings: settings, at: due),
+                          calendar.isDate(due, inSameDayAs: day), active(routine, settings: settings, at: due, calendar: calendar),
                           let end = calendar.date(byAdding: .day, value: 1, to: due), end > now else { continue }
                     var closes = end
                     // An earlier weekday/weekend clock replaces yesterday's occurrence instead of overlapping it.
@@ -196,6 +202,9 @@ enum RoutinePlanner {
             guard let routine = data.routines.first(where: { $0.id == deferral.routineID }),
                   routine.times.contains(where: { $0.id == deferral.timeID }),
                   routine.enabled, RoutineRecurrence.includes(routine, date: deferral.scheduledAt, calendar: calendar),
+                  !(routine.everydayExcludedDays ?? []).contains(where: {
+                      calendar.isDate($0, inSameDayAs: deferral.scheduledAt) || calendar.isDate($0, inSameDayAs: deferral.deferredUntil)
+                  }),
                   !(routine.pausedUntil.map { $0 > deferral.deferredUntil } ?? false),
                   !(routine.pauseOnVacation && (data.companionSettings.vacationUntil.map { $0 > deferral.deferredUntil } ?? false)),
                   let end = calendar.date(byAdding: .day, value: 1, to: deferral.deferredUntil),
@@ -213,7 +222,7 @@ enum RoutinePlanner {
         var output: [RoutineReminderSlot] = []
         for occurrence in occurrences(data: data, now: now, calendar: calendar) {
             guard !resolved(occurrence, completions: data.routineCompletions),
-                  let routine = data.routines.first(where: { $0.id == occurrence.routineID }), routine.remindersEnabled,
+                  let routine = data.routines.first(where: { $0.id == occurrence.routineID }), routine.remindersEnabled, routine.everydayMoment == nil,
                   activeReminder(routine, occurrence: occurrence, settings: data.companionSettings, now: now) else { continue }
             let snooze = data.routineSnoozes.first { $0.id == occurrence.id }?.until
             var fire = occurrence.due
@@ -251,7 +260,7 @@ enum RoutinePlanner {
         occurrences(data: data, now: now, days: 1).filter {
             $0.due <= now && !resolved($0, completions: data.routineCompletions)
         }.filter { occurrence in
-            guard let routine = data.routines.first(where: { $0.id == occurrence.routineID }) else { return false }
+            guard let routine = data.routines.first(where: { $0.id == occurrence.routineID }), routine.everydayMoment == nil else { return false }
             return occurrence.originalDue != nil ? routine.enabled && !(routine.pausedUntil.map { $0 > now } ?? false) && !(routine.pauseOnVacation && (data.companionSettings.vacationUntil.map { $0 > now } ?? false)) : active(routine, settings: data.companionSettings, at: now)
         }
     }
@@ -497,5 +506,152 @@ enum RoutineRecurrence {
               let week = calendar.dateInterval(of: .weekOfYear, for: date)?.start else { return true }
         let days = calendar.dateComponents([.day], from: start, to: week).day ?? 0
         return days >= 0 && (days / 7) % every == 0
+    }
+}
+
+
+enum EverydayMoment: String, Codable, CaseIterable, Identifiable {
+    case afterGettingUp, beforeBed, beforeVisit
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .afterGettingUp: "Nach dem Aufstehen"
+        case .beforeBed: "Vor dem Schlafen"
+        case .beforeVisit: "Vor einem Besuch"
+        }
+    }
+}
+
+/// A small, versioned import format. The file contains routines only and never replaces an existing record.
+struct EverydayPlanImport: Decodable {
+    let version: Int
+    let entries: [Entry]
+
+    struct Entry: Decodable {
+        let id: UUID
+        let title: String
+        let details: String
+        let symbol: String
+        let weekdays: [Int]
+        let hour: Int?
+        let minute: Int?
+        let moment: EverydayMoment?
+        let workdayOnly: Bool?
+    }
+
+    static let maxBytes = 128 * 1024
+    static let symbols = ["checkmark.circle", "alarm.fill", "sun.max.fill", "mouth.fill", "cup.and.saucer.fill",
+                          "pills.fill", "briefcase.fill", "shower.fill", "bed.double.fill", "bathtub.fill",
+                          "sparkles", "scissors", "shippingbox.fill", "backpack.fill", "house.fill", "heart.fill",
+                          "figure.walk", "fork.knife", "drop.fill", "book.fill", "leaf.fill"]
+
+    static func routines(from bytes: Data, now: Date = Date()) throws -> [DailyRoutine] {
+        guard bytes.count <= maxBytes else { throw invalidFile }
+        let plan = try JSONDecoder().decode(Self.self, from: bytes)
+        guard plan.version == 1, (1...80).contains(plan.entries.count),
+              Set(plan.entries.map(\.id)).count == plan.entries.count else { throw invalidFile }
+        return try plan.entries.map { item in
+            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (1...100).contains(title.count), item.details.count <= 1000,
+                  (1...7).contains(item.weekdays.count), item.weekdays.allSatisfy({ (1...7).contains($0) }),
+                  Set(item.weekdays).count == item.weekdays.count,
+                  symbols.contains(item.symbol) else { throw invalidFile }
+            let time: RoutineTime
+            if item.moment != nil {
+                guard item.hour == nil, item.minute == nil else { throw invalidFile }
+                time = RoutineTime(weekdays: item.weekdays, hour: 0, minute: 0)
+            } else {
+                guard let hour = item.hour, (0...23).contains(hour),
+                      let minute = item.minute, (0...59).contains(minute) else { throw invalidFile }
+                time = RoutineTime(weekdays: item.weekdays, hour: hour, minute: minute)
+            }
+            return DailyRoutine(id: item.id, createdAt: now, title: title, symbol: item.symbol,
+                                details: item.details, times: [time], remindersEnabled: false,
+                                repeatUntilDone: false, appleReminders: false, everydayMoment: item.moment, everydayWorkdayOnly: item.workdayOnly)
+        }
+    }
+
+    private static let invalidFile = CocoaError(.fileReadCorruptFile, userInfo: [
+        NSLocalizedDescriptionKey: "Diese Datei enthält keinen gültigen Alltag-Plan."
+    ])
+}
+
+struct EverydayEntry: Identifiable {
+    enum Source {
+        case routine(DailyRoutine, RoutineOccurrence, RoutineOutcome?)
+        case task(WeeklyTask)
+        case wake(WakeOccurrence, WakeRunOutcome?)
+    }
+
+    let id: String
+    let date: Date
+    let source: Source
+
+    var moment: EverydayMoment? {
+        if case .routine(let routine, _, _) = source { return routine.everydayMoment }
+        return nil
+    }
+    var done: Bool {
+        switch source {
+        case .routine(_, _, let outcome): outcome == .done
+        case .task(let task): task.completed
+        case .wake(_, let outcome): outcome == .completed
+        }
+    }
+    var skipped: Bool {
+        switch source {
+        case .routine(_, _, let outcome): outcome == .skipped
+        case .wake(_, let outcome): outcome == .emergencyStopped
+        case .task: false
+        }
+    }
+    var isTask: Bool {
+        if case .wake = source { return false }
+        return true
+    }
+}
+
+enum EverydayPlanner {
+    static func setWorkdaySkipped(_ skip: Bool, on date: Date, in data: inout AppData, calendar: Calendar = .therapyCalendar) {
+        let day = calendar.startOfDay(for: date)
+        let weekday = calendar.component(.weekday, from: day)
+        for index in data.routines.indices where data.routines[index].everydayWorkdayOnly == true {
+            guard data.routines[index].times.contains(where: { $0.weekdays.contains(weekday) }) else { continue }
+            let previous = data.routines[index].everydayExcludedDays ?? []
+            var excluded = previous.filter { !calendar.isDate($0, inSameDayAs: day) }
+            if skip { excluded.append(day) }
+            if previous != excluded { data.routines[index].everydayExcludedDays = excluded.isEmpty ? nil : excluded.sorted() }
+        }
+    }
+
+    static func week(containing date: Date, calendar: Calendar = .therapyCalendar) -> [Date] {
+        guard let start = calendar.dateInterval(of: .weekOfYear, for: date)?.start else { return [] }
+        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+    }
+
+    static func entries(data: AppData, from start: Date, days: Int, calendar: Calendar = .therapyCalendar) -> [EverydayEntry] {
+        let start = calendar.startOfDay(for: start)
+        guard let end = calendar.date(byAdding: .day, value: days, to: start) else { return [] }
+        let routines = Dictionary(data.routines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let outcomes = Dictionary(data.routineCompletions.map {
+            ("\($0.routineID).\($0.timeID).\(Int($0.scheduledAt.timeIntervalSince1970))", $0.outcome)
+        }, uniquingKeysWith: { first, _ in first })
+        let wakeOutcomes = Dictionary(data.wakeRuns.compactMap { run in run.outcome.map { (run.id, $0) } },
+                                      uniquingKeysWith: { first, _ in first })
+        var entries = RoutinePlanner.occurrences(data: data, now: start, days: days, calendar: calendar).compactMap {
+            occurrence -> EverydayEntry? in
+            guard let routine = routines[occurrence.routineID], start <= occurrence.due, occurrence.due < end else { return nil }
+            return EverydayEntry(id: occurrence.id, date: occurrence.due, source: .routine(routine, occurrence, outcomes[occurrence.id]))
+        }
+        entries += data.weeklyTasks.compactMap { task -> EverydayEntry? in
+            guard let date = task.dueDate, start <= date, date < end else { return nil }
+            return EverydayEntry(id: "task." + task.id.uuidString, date: date, source: .task(task))
+        }
+        entries += WakePlanner.occurrences(data: data, now: start, days: days, calendar: calendar).compactMap { occurrence -> EverydayEntry? in
+            guard start <= occurrence.date, occurrence.date < end else { return nil }
+            return EverydayEntry(id: occurrence.id, date: occurrence.date, source: .wake(occurrence, wakeOutcomes[occurrence.id]))
+        }
+        return entries.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
     }
 }

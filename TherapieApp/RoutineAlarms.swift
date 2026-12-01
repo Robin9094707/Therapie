@@ -73,15 +73,22 @@ final class RoutineAlarmCoordinator {
         let candidates = CompanionAlarmPlanner.candidates(store.data)
         let desired = CompanionAlarmPlanner.admitted(CompanionAlarmPlanner.coalesced(candidates))
         var owned = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: String] ?? [:]
-        func buttonTitle(_ slot: CompanionAlarmSlot) -> String {
+        func wakeAlarm(for slot: CompanionAlarmSlot) -> WakeAlarm? {
             let parts = slot.route.split(separator: "|")
-            if parts.count > 1, let id = UUID(uuidString: String(parts[1])) {
-                if parts[0] == "wake", let alarm = store.data.wakeAlarms.first(where: { $0.id == id }) { return alarm.buttonTitle.isEmpty ? "Aufgabe öffnen" : String(alarm.buttonTitle.prefix(30)) }
-            }
-            return "In App öffnen"
+            guard parts.count == 3, parts[0] == "wake", let id = UUID(uuidString: String(parts[1])) else { return nil }
+            return store.data.wakeAlarms.first { $0.id == id }
+        }
+        func opensOnStop(_ slot: CompanionAlarmSlot) -> Bool {
+            guard let alarm = wakeAlarm(for: slot) else { return true }
+            return alarm.challenge != .none || alarm.followUpCount > 0
+        }
+        func buttonTitle(_ slot: CompanionAlarmSlot) -> String {
+            guard let alarm = wakeAlarm(for: slot), opensOnStop(slot) else { return "In App öffnen" }
+            return alarm.buttonTitle.isEmpty ? "Aufgabe öffnen" : String(alarm.buttonTitle.prefix(30))
         }
         func key(_ slot: CompanionAlarmSlot) -> String {
-            let digest = SHA256.hash(data: Data((slot.title + "|" + slot.route + "|" + buttonTitle(slot)).utf8)).map { String(format: "%02x", $0) }.joined()
+            let behavior = opensOnStop(slot) ? "" : "|system-stop"
+            let digest = SHA256.hash(data: Data((slot.title + "|" + slot.route + "|" + buttonTitle(slot) + behavior).utf8)).map { String(format: "%02x", $0) }.joined()
             return slot.id + "." + digest
         }
         let valid = Set(desired.map(key))
@@ -118,7 +125,10 @@ final class RoutineAlarmCoordinator {
                 let button = AlarmButton(text: LocalizedStringResource(stringLiteral: buttonTitle(slot)), textColor: .white, systemImageName: "arrow.up.forward.app")
                 let alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: String(slot.title.prefix(100))), secondaryButton: button, secondaryButtonBehavior: .custom)
                 let attributes = AlarmAttributes(presentation: AlarmPresentation(alert: alert), metadata: TherapyAlarmMetadata(category: "companion", offsetMinutes: 0), tintColor: store.data.accentTheme.color)
-                let configuration = AlarmManager.AlarmConfiguration<TherapyAlarmMetadata>.alarm(schedule: .fixed(slot.fireAt), attributes: attributes, stopIntent: OpenCompanionReminderIntent(route: slot.route), secondaryIntent: OpenCompanionReminderIntent(route: slot.route))
+                let open = OpenCompanionReminderIntent(route: slot.route)
+                let configuration = AlarmManager.AlarmConfiguration<TherapyAlarmMetadata>.alarm(
+                    schedule: .fixed(slot.fireAt), attributes: attributes, stopIntent: opensOnStop(slot) ? open : nil, secondaryIntent: open
+                )
                 _ = try await AlarmManager.shared.schedule(id: id, configuration: configuration)
                 guard generation == revision else {
                     do { try AlarmManager.shared.cancel(id: id) }
@@ -128,11 +138,12 @@ final class RoutineAlarmCoordinator {
                 owned[key(slot)] = id.uuidString
                 UserDefaults.standard.set(owned, forKey: storageKey)
             }
-            let planned = Set(desired.map(\.id))
-            let firstGap = candidates.first { !planned.contains($0.id) }?.fireAt
-            let end = firstGap?.formatted(date: .abbreviated, time: .shortened) ?? desired.last?.fireAt.formatted(date: .abbreviated, time: .shortened) ?? "–"
-            store.routineAlarmStatus = desired.isEmpty ? "Keine optionalen Wecker geplant." : "\(desired.count) AlarmKit-Wecker aktualisiert um \(Date().formatted(date: .omitted, time: .shortened)). Vorrat bis \(end); App regelmäßig öffnen."
-            if firstGap != nil { store.routineAlarmStatus += " Weitere spätere Wiederholungen werden beim Öffnen ergänzt." }
+            let earliest = desired.first?.fireAt.formatted(date: .abbreviated, time: .shortened) ?? "–"
+            let latest = desired.last?.fireAt.formatted(date: .abbreviated, time: .shortened) ?? "–"
+            store.routineAlarmStatus = desired.isEmpty ? "Keine optionalen Wecker geplant." : "\(desired.count) Wecker beim iPhone eingeplant. Als Nächstes: \(earliest). Letzter: \(latest)."
+            if CompanionAlarmPlanner.coalesced(candidates).count > desired.count {
+                store.routineAlarmStatus += " Die Weckerliste ist voll. Öffne die App regelmäßig, damit weitere Zeiten eingeplant werden."
+            }
         } catch { store.routineAlarmStatus = "Wecker konnten nicht vollständig eingerichtet werden: " + error.localizedDescription }
     }
     func cancel() {

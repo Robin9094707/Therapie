@@ -15,7 +15,7 @@ enum TherapyDesign {
     static let isUITesting = ProcessInfo.processInfo.arguments.contains("--ui-testing")
     static let appName = "Kompass"
     static let appTagline = "Therapie & Betreutes Wohnen"
-    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "7100.0.0" }
+    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "8000.0.0" }
 }
 
 private struct TherapyAccentKey: EnvironmentKey {
@@ -577,8 +577,11 @@ struct WhatsNewView: View {
     }
 
     private let items: [Item] = [
-        Item(icon: "leaf", title: "Therapie, ganz ruhig",
-             text: "Der Therapie-Tab zeigt jetzt nur noch: deine Stunde, was du ansprechen möchtest, deinen Therapieraum (Themen, Ziele, Wichtiges, Materialien, Therapeut:in) und alles rund um die Therapie als klare Liste."),
+        Item(icon: "calendar.day.timeline.left", title: "Alltag als eigener Reiter",
+             text: "Sieh deinen Tag als Zeitleiste, hake Aufgaben ab und plane die Woche. Füge einzelne Termine, Routinen und einen Alltagsplan aus der Dateien-App hinzu."),
+        Item(icon: "alarm", title: "Wecker mit optionaler Aufgabe",
+             text: "Stelle einen einfachen Wecker oder wähle eine Aufgabe. Bis zu fünf Folgealarme warten auf deine Bestätigung."),
+
         Item(icon: "sun.max", title: "Heute auf einen Blick",
              text: "Als Nächstes (Therapie und BeWo), Wochenaufgaben zum Abhaken und direkt Hinzufügen, fällige Routinen und Schnell festhalten. Weitere Karten unter „Heute anpassen“."),
         Item(icon: "forward.end.fill", title: "Schritte überspringen",
@@ -601,7 +604,7 @@ struct WhatsNewView: View {
                         Text("Neu in Kompass")
                             .font(.system(.largeTitle, design: .rounded, weight: .bold))
                             .multilineTextAlignment(.center)
-                        Text("Version \(TherapyDesign.appVersion) · Kompass 7 – ruhig, einfach, verlässlich.")
+                        Text("Version \(TherapyDesign.appVersion) · Kompass 8 – dein Alltag.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)

@@ -105,7 +105,8 @@ struct RootView: View {
             case "showers": store.notificationShowers = true
             case "widgetsetup": store.notificationWidgetSetup = true
             case "session": store.notificationSession = true
-            case "today": store.selectedTab = 0
+            case "today": store.selectedTab = TherapyTab.today
+            case "alltag": store.selectedTab = TherapyTab.everyday
             case "archive": store.selectedTab = 3
             case "appointments": store.notificationTherapy = true
             case "routines": store.notificationRoutines = true

@@ -1,21 +1,14 @@
 import SwiftUI
 
-// MARK: - Kompass 6 navigation
-//
-// Four calm tabs (Heute, Therapie, BeWo, Verlauf) plus the system search tab. "Alltag" lives on Heute now, so
-// everything of the day is in one place. Every feature is listed once in `TherapyFeature.catalog`, so the search
-// tab, the hub grids and the AI share one directory. Profile & settings open from the avatar on every tab.
-
-/// Tab identities. 0–4 keep the meaning they had before Therapie 5, because deep links, widgets and
-/// notification routes still select them. 6 (Alltag) now shows Heute.
+// Tab identifiers are shared by deep links, widgets and notification routes.
 enum TherapyTab {
     static let today = 0
     static let therapy = 2
     static let history = 3
-    static let everyday = 0
+    static let everyday = 6
     static let search = 7
     static let assistedLiving = 8
-    static let all = [today, therapy, assistedLiving, history, search]
+    static let all = [today, everyday, therapy, assistedLiving, history, search]
 }
 
 struct MainTabView: View {
@@ -25,6 +18,10 @@ struct MainTabView: View {
         TabView(selection: $store.selectedTab) {
             Tab("Heute", systemImage: "sun.max.fill", value: TherapyTab.today) {
                 DashboardView()
+                    .safeAreaInset(edge: .bottom) { UndoChangesButton() }
+            }
+            Tab("Alltag", systemImage: "calendar.day.timeline.left", value: TherapyTab.everyday) {
+                NavigationStack { EverydayPlannerView().therapyRootToolbar() }
                     .safeAreaInset(edge: .bottom) { UndoChangesButton() }
             }
             Tab("Therapie", systemImage: "leaf.fill", value: TherapyTab.therapy) {
@@ -249,7 +246,7 @@ struct TherapyFeature: Identifiable {
         TherapyFeature(id: "bewoSettings", title: "BeWo-Einstellungen", subtitle: "Betreuung & Rhythmus", icon: "gearshape.fill", tint: .gray, area: .assistedLiving, keywords: "bewo betreuer telefon regelmäßig rhythmus erinnerung"),
         // Alltag
         TherapyFeature(id: "quiet", title: "Mitteilungen & Wecker", subtitle: "Ruhe, Übersicht, Stumm", icon: "moon.zzz.fill", tint: .indigo, area: .everyday, keywords: "ruhe ruhemodus pause stumm wecker mitteilungen benachrichtigung nicht stören 24 stunden"),
-        TherapyFeature(id: "everyday", title: "Alltag", subtitle: "Routinen, Status & Hilfen", icon: "figure.mind.and.body", tint: .orange, area: .everyday, keywords: "alltag tag status routinen"),
+        TherapyFeature(id: "everyday", title: "Alltag", subtitle: "Tagesablauf, Wochenplan & Wecker", icon: "figure.mind.and.body", tint: .orange, area: .everyday, keywords: "alltag tag status routinen"),
         TherapyFeature(id: "routines", title: "Routinen", subtitle: "Abläufe & Erinnerungen", icon: "repeat", tint: .green, area: .everyday, keywords: "routine gewohnheit tablette medikament erinnerung"),
         TherapyFeature(id: "showers", title: "Duschtage", subtitle: "Ziel & Woche", icon: "shower.fill", tint: .cyan, area: .everyday, keywords: "duschen hygiene"),
         TherapyFeature(id: "alarms", title: "Wecker", subtitle: "Aufstehen & Aufgaben", icon: "alarm.fill", tint: .orange, area: .everyday, keywords: "wecker alarm aufstehen schlummern alarmkit"),
@@ -312,7 +309,7 @@ struct TherapyFeatureDestination: View {
         case "bewoHistory": AssistedLivingHistoryView()
         case "bewoSettings": AssistedLivingSettingsView()
         case "quiet": QuietCenterView()
-        case "everyday": EverydayHubView()
+        case "everyday": EverydayPlannerView()
         case "routines": RoutineHubView()
         case "showers": ShowerDaysView()
         case "alarms": WakeAlarmHubView()

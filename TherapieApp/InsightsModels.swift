@@ -153,6 +153,7 @@ struct CompanionAlarmSlot: Equatable, Identifiable {
     var fireAt: Date
     var title: String
     var route: String
+    var wakeRetry: Int? = nil
 }
 enum CompanionAlarmPlanner {
     /// Alarms the app may hand to AlarmKit: every planned alarm that quiet mode does not silence.
@@ -235,7 +236,10 @@ enum CompanionAlarmPlanner {
     /// running session, then the earliest) and its title names how many others it carries. The window stays
     /// below one minute so consecutive one-minute session phases keep their own alarms.
     static func coalesced(_ slots: [CompanionAlarmSlot], window: TimeInterval = 50) -> [CompanionAlarmSlot] {
-        func rank(_ slot: CompanionAlarmSlot) -> Int { slot.group.hasPrefix("wake") ? 0 : slot.group.hasPrefix("session") ? 1 : 2 }
+        func rank(_ slot: CompanionAlarmSlot) -> Int {
+            if slot.group.hasPrefix("wake") { return (slot.wakeRetry ?? 0) == 0 ? 0 : 2 }
+            return slot.group.hasPrefix("session") ? 1 : 3
+        }
         var kept: [CompanionAlarmSlot] = [], extra: [Int] = []
         for slot in slots.sorted(by: { $0.fireAt == $1.fireAt ? $0.id < $1.id : $0.fireAt < $1.fireAt }) {
             if let last = kept.indices.last, slot.fireAt.timeIntervalSince(kept[last].fireAt) < window {
@@ -257,6 +261,11 @@ enum CompanionAlarmPlanner {
         // Reserve the imminent running session boundaries before recurring inventories.
         for slot in all where slot.group.hasPrefix("session") && selected.count < max(0, budget) { if ids.insert(slot.id).inserted { selected.append(slot); groups.insert(slot.group) } }
         for slot in all where !slot.group.hasPrefix("session") && groups.insert(slot.group).inserted && selected.count < max(0, budget) {
+            if ids.insert(slot.id).inserted { selected.append(slot) }
+        }
+        // Preserve upcoming regular wake times when today's retries compete for the same queue.
+        let primaryLimit = selected.count + max(0, budget - selected.count) / 2
+        for slot in all where slot.wakeRetry == 0 && selected.count < primaryLimit {
             if ids.insert(slot.id).inserted { selected.append(slot) }
         }
         for slot in all where selected.count < max(0, budget) { if ids.insert(slot.id).inserted { selected.append(slot) } }
