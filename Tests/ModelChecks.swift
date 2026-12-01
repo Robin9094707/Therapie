@@ -13,6 +13,7 @@ struct ModelChecks {
         // Stable calendar fixtures, independent of the runner's local timezone.
         NSTimeZone.default = TimeZone(identifier: "Europe/Berlin")!
         let now = date("2026-09-30T12:00:00Z")
+        try everydayChecks()
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         var old = AppData()
@@ -292,4 +293,65 @@ struct ModelChecks {
         try expect(AppleReminderSyncPolicy.inputsChanged(from: appleData, to: relevant), "Dated task edits still refresh managed reminders")
         print("Passed \(checks) migration, streak, chart aggregation and export checks.")
     }
+
+    static func everydayChecks() throws {
+        let calendar = Calendar.therapyCalendar
+        let now = date("2026-03-28T15:00:00Z")
+        let monday = date("2026-03-30T04:30:00Z")
+        let tuesday = date("2026-03-31T12:00:00Z")
+        let week = EverydayPlanner.week(containing: now, calendar: calendar)
+        try expect(week.count == 7 && week.first == date("2026-03-22T23:00:00Z") &&
+                   calendar.date(byAdding: .day, value: 1, to: week[6]) == date("2026-03-29T22:00:00Z"),
+                   "Alltag week follows Berlin calendar days across DST")
+        try expect(EverydayPlanner.week(containing: date("2027-01-01T10:00:00Z")).first == date("2026-12-27T23:00:00Z"),
+                   "Alltag week crosses New Year on calendar dates")
+        let plan = """
+        {"version":1,"entries":[
+            {"id":"26DBC6F9-4BAD-4DAE-8F51-9C65397352D9","title":"Morgen","details":"Notiz","symbol":"sun.max.fill","weekdays":[2,3],"hour":6,"minute":30,"workdayOnly":true},
+            {"id":"D31631A5-D3E1-473B-A67E-FF6107478791","title":"Abends","details":"Notiz","symbol":"bed.double.fill","weekdays":[2,3],"moment":"beforeBed"}
+        ]}
+        """
+        let imported = try EverydayPlanImport.routines(from: Data(plan.utf8), now: now)
+        try expect(imported.count == 2 && !imported[0].remindersEnabled && imported[0].everydayWorkdayOnly == true &&
+                   imported[1].everydayMoment == .beforeBed && imported[1].times[0].hour == 0,
+                   "Alltag import preserves timing and keeps reminders opt-in")
+        do {
+            _ = try EverydayPlanImport.routines(from: Data(plan.replacingOccurrences(of: "\"hour\":6", with: "\"hour\":25").utf8))
+            throw Failure.assertion("Invalid clock imported")
+        } catch is CocoaError { checks += 1 }
+
+        var data = AppData()
+        data.routines = imported
+        data.routines[1].remindersEnabled = true
+        data.routines[1].appleReminders = true
+        data.appleIntegration.remindersEnabled = true
+        data.wakeAlarms = [WakeAlarm(hour: 6, minute: 5, weekdays: [2], followUpCount: 0)]
+        data.weeklyTasks = [WeeklyTask(weekOfYear: 14, yearForWeekOfYear: 2026, title: "Alt", details: "", dueDate: tuesday)]
+        let start = calendar.startOfDay(for: monday)
+        let upcoming = EverydayPlanner.entries(data: data, from: start, days: 7)
+        try expect(upcoming.count == 6, "Alltag includes four routines, one older task and one wake alarm")
+        try expect(upcoming.contains { $0.date == monday } && upcoming.contains { $0.date == tuesday },
+                   "Alltag retains fixed clock and due date across DST")
+        try expect(RoutinePlanner.slots(data: data, now: now, calendar: calendar).isEmpty &&
+                   AppleReminderPlanner.drafts(data: data, now: now, calendar: calendar).allSatisfy { $0.routineOccurrence == nil },
+                   "Untimed activities never trigger a midnight alarm")
+        EverydayPlanner.setWorkdaySkipped(true, on: monday, in: &data)
+        let afterSkip = EverydayPlanner.entries(data: data, from: start, days: 7)
+        try expect(afterSkip.count == 5 && !afterSkip.contains { $0.date == monday } && afterSkip.contains { $0.moment == .beforeBed },
+                   "Skipping a workday leaves other routines available")
+        EverydayPlanner.setWorkdaySkipped(false, on: monday, in: &data)
+        try expect(EverydayPlanner.entries(data: data, from: start, days: 7).map(\.id) == upcoming.map(\.id),
+                   "Restoring a workday preserves occurrence identities")
+
+        let plain = WakeAlarm.newDraft()
+        try expect(plain.challenge == .none && plain.followUpCount == 0, "A new standard alarm has no challenge or retries")
+        data.wakeAlarms = [WakeAlarm(hour: 6, minute: 0, weekdays: Array(1...7), followUpCount: 5, followUpMinutes: 30)]
+        let wake = WakePlanner.slots(data: data, now: now, calendar: calendar)
+        try expect(wake.contains { $0.wakeRetry == 5 && $0.fireAt == wake[0].fireAt.addingTimeInterval(150 * 60) },
+                   "Wake follow-ups can span 150 minutes")
+        let admitted = CompanionAlarmPlanner.admitted(wake, budget: 10)
+        try expect(admitted.filter { $0.wakeRetry == 0 }.count >= 5 && admitted.contains { ($0.wakeRetry ?? 0) > 0 },
+                   "A saturated alarm queue keeps upcoming regular wakes and some retries")
+    }
+
 }

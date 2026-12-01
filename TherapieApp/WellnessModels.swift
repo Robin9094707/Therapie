@@ -485,7 +485,7 @@ struct AppleIntegrationPreferences: Codable, Equatable {
 enum WakeChallengeKind: String, Codable, CaseIterable, Identifiable {
     case none, math, photo, movement, steps
     var id: String { rawValue }
-    var title: String { switch self { case .none: "Bestätigen"; case .math: "Rechenaufgabe"; case .photo: "Frisches Kamerafoto"; case .movement: "Sanfte Bewegung"; case .steps: "Ein paar Schritte" } }
+    var title: String { switch self { case .none: "Ohne Aufgabe"; case .math: "Rechenaufgabe"; case .photo: "Frisches Kamerafoto"; case .movement: "Sanfte Bewegung"; case .steps: "Ein paar Schritte" } }
 }
 struct WakeAlarm: Codable, Equatable, Identifiable {
     var id = UUID()
@@ -505,6 +505,10 @@ struct WakeAlarm: Codable, Equatable, Identifiable {
     var followUpMinutes = 2
     var buttonTitle = "Aufgabe öffnen"
     var snoozeTitle = "Schlummern"
+
+    static func newDraft() -> WakeAlarm {
+        WakeAlarm(challenge: .none, followUpCount: 0)
+    }
 }
 enum WakeRunOutcome: String, Codable { case completed, emergencyStopped }
 struct WakeRun: Codable, Equatable, Identifiable {
@@ -533,8 +537,9 @@ enum WakePlanner {
             guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) else { continue }
             for alarm in data.wakeAlarms where alarm.enabled && alarm.weekdays.contains(calendar.component(.weekday, from: day)) {
                 guard !alarm.excludedDays.contains(where: { calendar.isDate($0, inSameDayAs: day) }),
-                      let due = calendar.date(bySettingHour: max(0,min(23,alarm.hour)), minute: max(0,min(59,alarm.minute)), second: 0, of: day),
-                      let end = calendar.date(byAdding: .day, value: 1, to: due), end > now else { continue }
+                      let due = calendar.date(bySettingHour: max(0,min(23,alarm.hour)), minute: max(0,min(59,alarm.minute)), second: 0, of: day,
+                                                  matchingPolicy: .nextTime, repeatedTimePolicy: .first),
+                      calendar.isDate(due, inSameDayAs: day), let end = calendar.date(byAdding: .day, value: 1, to: due), end > now else { continue }
                 result.append(.init(alarm: alarm, date: due))
             }
         }
@@ -547,11 +552,12 @@ enum WakePlanner {
             guard run?.outcome == nil else { continue }
             let alarm = occurrence.alarm
             let base = run?.snoozedUntil ?? occurrence.date
-            for index in 0...max(0, min(5, alarm.followUpCount)) {
+            let last = max(0, min(5, alarm.followUpCount))
+            for index in 0...last {
                 let fire = base.addingTimeInterval(Double(index * max(1, min(30, alarm.followUpMinutes))) * 60)
                 guard fire > now else { continue }
                 result.append(.init(id: occurrence.id + ".r\(run?.revision ?? 0).\(index)", group: "wake.\(alarm.id)", fireAt: fire,
-                                    title: alarm.title, route: "wake|\(alarm.id)|\(Int(occurrence.date.timeIntervalSince1970))"))
+                                    title: alarm.title, route: "wake|\(alarm.id)|\(Int(occurrence.date.timeIntervalSince1970))", wakeRetry: index))
             }
         }
         return result.sorted { $0.fireAt < $1.fireAt }
@@ -587,7 +593,7 @@ enum AppleReminderPlanner {
         var result: [OwnedReminderDraft] = []
         for occurrence in RoutinePlanner.occurrences(data: data, now: now, days: 8, calendar: calendar) {
             guard let routine = data.routines.first(where: { $0.id == occurrence.routineID }), routine.remindersEnabled,
-                  routine.appleReminders != false, RoutinePlanner.activeReminder(routine, occurrence: occurrence, settings: data.companionSettings, now: now),
+                  routine.everydayMoment == nil, routine.appleReminders != false, RoutinePlanner.activeReminder(routine, occurrence: occurrence, settings: data.companionSettings, now: now),
                   !RoutinePlanner.resolved(occurrence, completions: data.routineCompletions) else { continue }
             result.append(.init(id: "routine." + occurrence.id, title: data.appleIntegration.privateReminderTitles ? "Deine Routine" : routine.title,
                                 due: occurrence.due, route: "routine/\(routine.id)", routineOccurrence: occurrence))

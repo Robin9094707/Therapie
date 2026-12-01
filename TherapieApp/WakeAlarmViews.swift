@@ -43,7 +43,7 @@ struct WakeAlarmHubView: View {
     var body: some View {
         List {
             Section {
-                Button("Neuer Wecker", systemImage: "plus.circle.fill") { draft = WakeAlarm() }
+                Button("Neuer Wecker", systemImage: "plus.circle.fill") { draft = WakeAlarm.newDraft() }
                 Button("AlarmKit-Zugriff erlauben", systemImage: "alarm.fill") { Task { await RoutineAlarmCoordinator.shared.requestAccess(store) } }
                 Text(store.routineAlarmStatus).font(.caption).foregroundStyle(.secondary)
             }
@@ -76,11 +76,12 @@ struct WakeAlarmHubView: View {
             .sheet(item: $draft) { WakeAlarmEditor(alarm: $0) }
     }
 }
-private struct WakeAlarmEditor: View {
+struct WakeAlarmEditor: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State var alarm: WakeAlarm
     @State private var excludedDate = Date()
+    init(alarm: WakeAlarm) { _alarm = State(initialValue: alarm) }
     var body: some View {
         NavigationStack {
             Form {
@@ -93,24 +94,44 @@ private struct WakeAlarmEditor: View {
                 }
                 Section("Aufgabe zum Bestätigen") {
                     Picker("Aufgabe", selection: $alarm.challenge) { ForEach(WakeChallengeKind.allCases) { Text($0.title).tag($0) } }
+                        .onChange(of: alarm.challenge) { old, new in
+                            if old == .none, new != .none, alarm.followUpCount == 0 { alarm.followUpCount = 5 }
+                        }
                     if alarm.challenge == .photo { TextField("Was soll das Kamerafoto zeigen?", text: $alarm.photoObject); Text("Das frische Foto wird nach deiner Bestätigung mit deiner KI-Freigabe an OpenAI geschickt. Die Erkennung kann sich irren; ein Notfall-Stopp ist verfügbar.").font(.caption).foregroundStyle(.secondary) }
                     if alarm.challenge == .movement { Stepper("\(alarm.movementCount) sanfte Bewegungen", value: $alarm.movementCount, in: 3...20) }
                     if alarm.challenge == .steps { Stepper("\(alarm.stepCount) Schritte", value: $alarm.stepCount, in: 5...100, step: 5) }
-                    TextField("Taste am Wecker", text: $alarm.buttonTitle)
-                    Text("Apple bestimmt die System-Stopp-Taste. Deine eigene Taste öffnet die Aufgabe.").font(.caption).foregroundStyle(.secondary)
+                    if alarm.challenge != .none || alarm.followUpCount > 0 {
+                        TextField("Taste am Wecker", text: $alarm.buttonTitle)
+                        Text("Die Taste „Aufgabe öffnen“ bringt dich direkt zur Aufgabe. Die Systemtaste zum Stoppen bleibt verfügbar.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Section("Schlummern & Folgealarme") {
                     TextField("Name der Schlummertaste in der App", text: $alarm.snoozeTitle)
                     Stepper("\(alarm.snoozeMinutes) Minuten", value: $alarm.snoozeMinutes, in: 1...30)
                     Stepper("Maximal \(alarm.maxSnoozes) Mal", value: $alarm.maxSnoozes, in: 0...10)
-                    Stepper("\(alarm.followUpCount) vorgeplante Folgealarme", value: $alarm.followUpCount, in: 0...5)
-                    Stepper("Folgeabstand: \(alarm.followUpMinutes) Minuten", value: $alarm.followUpMinutes, in: 1...30)
-                    Text("Notfall-Schlummern ist zusätzlich einmal für fünf Minuten möglich. Geplante Folgealarme funktionieren auch ohne laufende App; eine unbegrenzte Wiederholung ist nicht garantiert.").font(.caption).foregroundStyle(.secondary)
+                    Toggle("Erneut klingeln bis zur Bestätigung", isOn: Binding(get: { alarm.followUpCount > 0 }, set: {
+                        alarm.followUpCount = $0 ? 5 : 0
+                    }))
+                    if alarm.followUpCount > 0 {
+                        Stepper("\(alarm.followUpCount) Folgealarme", value: $alarm.followUpCount, in: 1...5)
+                        Stepper("Alle \(alarm.followUpMinutes) Minuten", value: $alarm.followUpMinutes, in: 1...30)
+                        Text("Der letzte Folgealarm ist \(alarm.followUpCount * alarm.followUpMinutes) Minuten nach dem ersten geplant. Bestätige die Aufgabe in der App, um die verbleibenden Alarme zu entfernen.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Text("Notfall-Schlummern: einmal für fünf Minuten. Eingeplante Folgealarme klingeln auch bei geschlossener App.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Einzelne Tage aussetzen") {
                     DatePicker("Datum", selection: $excludedDate, in: Date()..., displayedComponents: .date)
                     Button("Datum aussetzen") { if !alarm.excludedDays.contains(where: { Calendar.current.isDate($0, inSameDayAs: excludedDate) }) { alarm.excludedDays.append(excludedDate) } }
                     ForEach(alarm.excludedDays, id: \.self) { date in HStack { Text(date, style: .date); Spacer(); Button("Entfernen", systemImage: "xmark.circle") { alarm.excludedDays.removeAll { $0 == date } }.labelStyle(.iconOnly) } }
+                }
+                Section("Wecker-Freigabe") {
+                    Button("Wecker erlauben", systemImage: "alarm") {
+                        Task { await RoutineAlarmCoordinator.shared.requestAccess(store) }
+                    }
+                    if !store.routineAlarmStatus.isEmpty {
+                        Text(store.routineAlarmStatus).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Section("Apple Home") { HomeSceneBindingView(ownerID: alarm.id) }
                 if let error = store.lastSaveError { Text(error).foregroundStyle(.red) }

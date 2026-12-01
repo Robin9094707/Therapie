@@ -155,6 +155,9 @@ struct BackupChecks {
         data.aiMessages[0].mediaIDs = data.media.map(\.id)
         data.aiConversations[0].draftMediaIDs = data.media.map(\.id)
         data.routines[0].repeatUntilDone = false
+        data.routines[0].everydayMoment = .afterGettingUp
+        data.routines[0].everydayExcludedDays = [supportClock]
+        data.routines[0].everydayWorkdayOnly = true
         // Kompass 6 (schema 19): quiet mode, glass preferences and Betreutes Wohnen.
         QuietPolicy.pause(&data.quietMode, categories: [.tasks, .routines], until: supportClock.addingTimeInterval(86400), now: supportClock, note: "Ruhetag")
         QuietPolicy.silence(&data.quietMode, key: "routine." + routine.id.uuidString, wholeSource: true, title: "Frühstück", category: .routines, until: nil, now: supportClock)
@@ -182,6 +185,9 @@ struct BackupChecks {
         try expect(prepared.manifest.data.quietMode == data.quietMode && prepared.manifest.data.surface == data.surface, "Kompass quiet mode and glass preferences round-trip")
         try expect(prepared.manifest.data.dashboard == data.dashboard && prepared.manifest.data.dashboard.simpleHome == false && prepared.manifest.data.dashboard.extraCards == ["showers", "methods"], "Kompass 7 Today layout round-trips")
         try expect(prepared.manifest.data.assistedLivingSettings == data.assistedLivingSettings && prepared.manifest.data.assistedLivingTopics.map(\.id) == [bewoTopic.id] && prepared.manifest.data.assistedLivingAppointments[0].agreements.count == 1 && prepared.manifest.data.assistedLivingGoals.count == 1, "Betreutes Wohnen round-trips in the encrypted backup")
+        try expect(prepared.manifest.data.routines[0].everydayMoment == .afterGettingUp &&
+                   prepared.manifest.data.routines[0].everydayExcludedDays == [supportClock] &&
+                   prepared.manifest.data.routines[0].everydayWorkdayOnly == true, "Alltag rules survive encrypted backup")
         try expect(try json(prepared.manifest.data) == json(data.portableSnapshot), "All AppData fields round-trip")
         try expect(prepared.manifest.data.dashboard == data.dashboard && prepared.manifest.data.archivePreferences == data.archivePreferences, "Encrypted restore retains cards, pins and archive settings")
         try expect(prepared.manifest.data.aiConversations[0].id == data.aiConversations[0].id && prepared.manifest.data.aiConversations[0].contextDays == 14 && prepared.manifest.data.guidedCheckIns[0].tags == ["Familie"] && prepared.manifest.data.hashtagCatalog == data.hashtagCatalog, "Encrypted backup restores linked chats, context and hashtags")
