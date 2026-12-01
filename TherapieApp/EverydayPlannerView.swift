@@ -95,7 +95,8 @@ struct EverydayPlannerView: View {
     }
 
     private var workdaySkipped: Bool {
-        workdayRules.contains { rule in
+        let rules = workdayRules
+        return !rules.isEmpty && rules.allSatisfy { rule in
             (rule.everydayExcludedDays ?? []).contains { calendar.isDate($0, inSameDayAs: date) }
         }
     }
