@@ -38,7 +38,18 @@ struct EmergencyPlanView: View {
             .sheet(isPresented: $editing) { EmergencyPlanEditorView(plan: plan) }
             .sheet(isPresented: $showAI) { SupportAIProposalView(purpose: .emergency) }
     }
-    private var shareText: String { ([plan.title, plan.firstStep] + panels.map { $0.title + "\n" + $0.text } + plan.steps + [plan.warningSigns, plan.support] + store.data.copingMethods.filter { method in plan.methodIDs.contains(method.id) || panels.contains(where: { $0.methodID == method.id }) }.map { $0.title + "\n" + ([$0.details] + $0.steps).joined(separator: "\n") }).filter { !$0.isEmpty }.joined(separator: "\n\n") }
+    private var shareText: String {
+        var sections = [plan.title, plan.firstStep]
+        sections += panels.map { $0.title + "\n" + $0.text }
+        sections += plan.steps
+        sections += [plan.warningSigns, plan.support]
+        let includedMethods = Set(plan.methodIDs + panels.compactMap(\.methodID))
+        for method in store.data.copingMethods where includedMethods.contains(method.id) {
+            let text = ([method.details] + method.steps).joined(separator: "\n")
+            sections.append(method.title + "\n" + text)
+        }
+        return sections.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
     private func helpCard(_ title: String, text: String, symbol: String) -> some View {
         VStack(alignment: .leading, spacing: 8) { Label(title, systemImage: symbol).font(.subheadline.bold()).foregroundStyle(Color.accentColor); Text(text).font(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }.padding(14).frame(maxWidth: .infinity, alignment: .topLeading).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
     }
