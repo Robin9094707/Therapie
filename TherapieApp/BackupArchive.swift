@@ -57,14 +57,20 @@ struct BackupManifest: Codable {
 
     var attachmentBytes: UInt64 { attachments.reduce(0) { $0 + $1.bytes } }
     var entryCount: Int {
-        data.weeklyTasks.count + data.notes.count + data.energyEntries.count + data.media.count + data.reflections.count
-        + data.moodCheckIns.count + data.batteryPoints.count + data.weekReviews.count + data.therapyFolders.count
-        + data.therapyTopics.count + data.therapyGoals.count + data.sessionTemplates.count + data.sessionHistory.count
-        + data.weeklyEnergyReviews.count + (data.currentSession == nil ? 0 : 1)
-        + data.guidedCheckIns.count + data.routines.count + data.routineCompletions.count + data.routineSnoozes.count
-        + data.wakeAlarms.count + data.wakeRuns.count + (data.medicalPass == MedicalPass() ? 0 : 1)
-        + data.routineDeferrals.count + data.copingMethods.count + data.groundingPractices.count + data.showerEntries.count + (data.emergencyPlan.hasContent ? 1 : 0)
-        + data.aiConversations.count + data.aiMessages.count + data.buddySuggestions.count + data.entryLocations.count
+        let journal = data.weeklyTasks.count + data.notes.count + data.energyEntries.count
+            + data.media.count + data.reflections.count + data.moodCheckIns.count
+            + data.batteryPoints.count + data.weekReviews.count
+        let therapy = data.therapyFolders.count + data.therapyTopics.count + data.therapyGoals.count
+            + data.sessionTemplates.count + data.sessionHistory.count + data.weeklyEnergyReviews.count
+            + (data.currentSession == nil ? 0 : 1)
+        let routines = data.guidedCheckIns.count + data.routines.count + data.routineCompletions.count
+            + data.routineSnoozes.count + data.routineDeferrals.count
+        let support = data.wakeAlarms.count + data.wakeRuns.count + data.copingMethods.count
+            + data.groundingPractices.count + data.showerEntries.count
+            + (data.medicalPass == MedicalPass() ? 0 : 1) + (data.emergencyPlan.hasContent ? 1 : 0)
+        let assistant = data.aiConversations.count + data.aiMessages.count
+            + data.buddySuggestions.count + data.entryLocations.count
+        return journal + therapy + routines + support + assistant
     }
 }
 
