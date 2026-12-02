@@ -505,6 +505,13 @@ struct WakeAlarm: Codable, Equatable, Identifiable {
     var followUpMinutes = 2
     var buttonTitle = "Aufgabe öffnen"
     var snoozeTitle = "Schlummern"
+    var quickRetryEnabled: Bool?
+
+    var usesQuickRetry: Bool {
+        challenge != .none && (quickRetryEnabled ?? (followUpCount > 0))
+    }
+
+    var snoozeLimit: Int { max(0, min(10, maxSnoozes)) }
 
     static func newDraft() -> WakeAlarm {
         WakeAlarm(challenge: .none, followUpCount: 0)
@@ -521,16 +528,55 @@ struct WakeRun: Codable, Equatable, Identifiable {
     var emergencySnoozeUsed = false
     var snoozedUntil: Date?
     var revision = 0
+    var retryAt: Date?
     var operandA = Int.random(in: 4...19)
     var operandB = Int.random(in: 2...12)
     var answer: Int { operandA + operandB }
+
+    func remainingSnoozes(for alarm: WakeAlarm) -> Int {
+        max(0, alarm.snoozeLimit - max(0, min(10, snoozes)) - (emergencySnoozeUsed ? 1 : 0))
+    }
+
+    mutating func snooze(for alarm: WakeAlarm, now: Date) -> Bool {
+        guard outcome == nil, scheduledAt <= now, remainingSnoozes(for: alarm) > 0,
+              (snoozedUntil ?? .distantPast) <= now else { return false }
+        let minutes = max(1, min(30, alarm.snoozeMinutes))
+        snoozes += 1
+        snoozedUntil = now.addingTimeInterval(Double(minutes) * 60)
+        retryAt = nil
+        revision += 1
+        return true
+    }
+
+    mutating func rearm(after slotID: String, for alarm: WakeAlarm, now: Date) -> Bool {
+        guard alarm.usesQuickRetry, outcome == nil, scheduledAt <= now,
+              (snoozedUntil ?? .distantPast) <= now,
+              slotID.hasPrefix(id + ".r\(revision).") else { return false }
+        retryAt = now.addingTimeInterval(WakePlanner.quickRetryDelay)
+        snoozedUntil = nil
+        revision += 1
+        return true
+    }
 }
 struct WakeOccurrence: Equatable, Identifiable {
     var alarm: WakeAlarm
     var date: Date
     var id: String { "wake.\(alarm.id).\(Int(date.timeIntervalSince1970))" }
+    var route: String { "wake|\(alarm.id)|\(Int(date.timeIntervalSince1970))" }
 }
 enum WakePlanner {
+    static let quickRetryDelay: TimeInterval = 12
+    static let backupRetryInterval: TimeInterval = 45
+
+    static func occurrence(for route: String, data: AppData, now: Date = Date()) -> WakeOccurrence? {
+        let parts = route.split(separator: "|")
+        guard parts.count == 3, parts[0] == "wake", let id = UUID(uuidString: String(parts[1])),
+              let stamp = Int(parts[2]) else { return nil }
+        return occurrences(data: data, now: now).first {
+            $0.alarm.id == id && Int($0.date.timeIntervalSince1970) == stamp
+        }
+    }
+
     static func occurrences(data: AppData, now: Date = Date(), days: Int = 8, calendar: Calendar = .current) -> [WakeOccurrence] {
         var result: [WakeOccurrence] = []
         for offset in -1..<max(1, min(31, days)) {
@@ -547,20 +593,24 @@ enum WakePlanner {
     }
     static func slots(data: AppData, now: Date = Date(), calendar: Calendar = .current) -> [CompanionAlarmSlot] {
         var result: [CompanionAlarmSlot] = []
+        let runs = Dictionary(data.wakeRuns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for occurrence in occurrences(data: data, now: now, calendar: calendar) {
-            let run = data.wakeRuns.first { $0.id == occurrence.id }
-            guard run?.outcome == nil else { continue }
+            let run = runs[occurrence.id]
             let alarm = occurrence.alarm
-            let base = run?.snoozedUntil ?? occurrence.date
-            let last = max(0, min(5, alarm.followUpCount))
+            let quick = alarm.usesQuickRetry
+            guard run?.outcome == nil,
+                  let expires = calendar.date(byAdding: .day, value: 1, to: occurrence.date) else { continue }
+            let base = run?.snoozedUntil ?? (quick ? run?.retryAt : nil) ?? occurrence.date
+            let last = max(quick ? 1 : 0, min(5, alarm.followUpCount))
+            let interval = quick ? backupRetryInterval : TimeInterval(max(1, min(30, alarm.followUpMinutes)) * 60)
             for index in 0...last {
-                let fire = base.addingTimeInterval(Double(index * max(1, min(30, alarm.followUpMinutes))) * 60)
-                guard fire > now else { continue }
+                let fire = base.addingTimeInterval(Double(index) * interval)
+                guard now < fire, fire < expires else { continue }
                 result.append(.init(id: occurrence.id + ".r\(run?.revision ?? 0).\(index)", group: "wake.\(alarm.id)", fireAt: fire,
-                                    title: alarm.title, route: "wake|\(alarm.id)|\(Int(occurrence.date.timeIntervalSince1970))", wakeRetry: index))
+                                    title: alarm.title, route: occurrence.route, wakeRetry: index, wakeQuickRetry: quick))
             }
         }
-        return result.sorted { $0.fireAt < $1.fireAt }
+        return result.sorted { $0.fireAt == $1.fireAt ? $0.id < $1.id : $0.fireAt < $1.fireAt }
     }
 }
 struct OwnedReminderDraft: Equatable, Identifiable {

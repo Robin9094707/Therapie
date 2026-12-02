@@ -28,6 +28,9 @@ extension AppStore {
     func saveRoutine(_ entry: DailyRoutine) {
         var clean = entry
         clean.title = clean.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let location = clean.everydayLocation?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            clean.everydayLocation = location.isEmpty ? nil : String(location.prefix(200))
+        }
         guard !clean.title.isEmpty, !clean.times.isEmpty, clean.times.allSatisfy({ !$0.weekdays.isEmpty }) else { return }
         clean.retryMinutes = max(5, min(180, clean.retryMinutes))
         clean.escalationMinutes = max(5, min(60, clean.escalationMinutes))

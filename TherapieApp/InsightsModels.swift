@@ -154,6 +154,7 @@ struct CompanionAlarmSlot: Equatable, Identifiable {
     var title: String
     var route: String
     var wakeRetry: Int? = nil
+    var wakeQuickRetry = false
 }
 enum CompanionAlarmPlanner {
     /// Alarms the app may hand to AlarmKit: every planned alarm that quiet mode does not silence.
@@ -240,8 +241,9 @@ enum CompanionAlarmPlanner {
             if slot.group.hasPrefix("wake") { return (slot.wakeRetry ?? 0) == 0 ? 0 : 2 }
             return slot.group.hasPrefix("session") ? 1 : 3
         }
+        let wakeRetries = slots.filter(\.wakeQuickRetry)
         var kept: [CompanionAlarmSlot] = [], extra: [Int] = []
-        for slot in slots.sorted(by: { $0.fireAt == $1.fireAt ? $0.id < $1.id : $0.fireAt < $1.fireAt }) {
+        for slot in slots.filter({ !$0.wakeQuickRetry }).sorted(by: { $0.fireAt == $1.fireAt ? $0.id < $1.id : $0.fireAt < $1.fireAt }) {
             if let last = kept.indices.last, slot.fireAt.timeIntervalSince(kept[last].fireAt) < window {
                 if rank(slot) < rank(kept[last]) { kept[last] = slot }
                 extra[last] += 1
@@ -252,7 +254,7 @@ enum CompanionAlarmPlanner {
         for index in kept.indices where extra[index] > 0 {
             kept[index].title = String(kept[index].title.prefix(80)) + (extra[index] == 1 ? " · +1 weitere Erinnerung" : " · +\(extra[index]) weitere Erinnerungen")
         }
-        return kept
+        return (kept + wakeRetries).sorted { $0.fireAt == $1.fireAt ? $0.id < $1.id : $0.fireAt < $1.fireAt }
     }
 
     static func admitted(_ all: [CompanionAlarmSlot], budget: Int = 24) -> [CompanionAlarmSlot] {

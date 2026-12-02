@@ -13,34 +13,72 @@ extension AppStore {
         clean.followUpCount = max(0,min(5,clean.followUpCount)); clean.followUpMinutes = max(1,min(30,clean.followUpMinutes))
         var snapshot = data; snapshot.wakeAlarms.removeAll { $0.id == clean.id }; snapshot.wakeAlarms.append(clean); data = snapshot
     }
-    func ensureWakeRun(alarmID: UUID, scheduledAt: Date) -> String? {
-        let id = "wake.\(alarmID).\(Int(scheduledAt.timeIntervalSince1970))"
-        guard WakePlanner.occurrences(data: data).contains(where: { $0.id == id }) else { return nil }
-        if !data.wakeRuns.contains(where: { $0.id == id }) { data.wakeRuns.insert(.init(id: id, alarmID: alarmID, scheduledAt: scheduledAt), at: 0) }
-        return lastSaveError == nil ? id : nil
+    func ensureWakeRun(route: String) -> String? {
+        guard storageReady, lastSaveError == nil,
+              let occurrence = WakePlanner.occurrence(for: route, data: data),
+              occurrence.date <= Date() else { return nil }
+        if !data.wakeRuns.contains(where: { $0.id == occurrence.id }) {
+            data.wakeRuns.insert(.init(id: occurrence.id, alarmID: occurrence.alarm.id, scheduledAt: occurrence.date), at: 0)
+        }
+        return lastSaveError == nil ? occurrence.id : nil
     }
-    func finishWakeRun(_ id: String, emergency: Bool = false) {
-        guard let index = data.wakeRuns.firstIndex(where: { $0.id == id && $0.outcome == nil }) else { return }
-        var snapshot = data; snapshot.wakeRuns[index].outcome = emergency ? .emergencyStopped : .completed
-        snapshot.wakeRuns[index].finishedAt = Date(); snapshot.wakeRuns[index].snoozedUntil = nil; data = snapshot
-        if lastSaveError == nil { Task { await RoutineAlarmCoordinator.shared.refresh(self) } }
-    }
-    func snoozeWakeRun(_ id: String, emergency: Bool = false) {
-        guard let index = data.wakeRuns.firstIndex(where: { $0.id == id && $0.outcome == nil }),
-              let alarm = data.wakeAlarms.first(where: { $0.id == data.wakeRuns[index].alarmID }) else { return }
-        let run = data.wakeRuns[index]
-        guard emergency ? !run.emergencySnoozeUsed : run.snoozes < alarm.maxSnoozes else { return }
+
+    func rearmWakeChallenge(route: String, slotID: String) -> Bool {
+        let now = Date()
+        guard storageReady, lastSaveError == nil,
+              let occurrence = WakePlanner.occurrence(for: route, data: data, now: now),
+              let expiry = Calendar.current.date(byAdding: .day, value: 1, to: occurrence.date),
+              now.addingTimeInterval(WakePlanner.quickRetryDelay) < expiry else { return false }
         var snapshot = data
-        if emergency { snapshot.wakeRuns[index].emergencySnoozeUsed = true } else { snapshot.wakeRuns[index].snoozes += 1 }
-        snapshot.wakeRuns[index].snoozedUntil = Date().addingTimeInterval(Double(emergency ? 5 : alarm.snoozeMinutes) * 60)
-        snapshot.wakeRuns[index].revision += 1; data = snapshot
+        let index = snapshot.wakeRuns.firstIndex { $0.id == occurrence.id }
+        var run = index.map { snapshot.wakeRuns[$0] }
+            ?? WakeRun(id: occurrence.id, alarmID: occurrence.alarm.id, scheduledAt: occurrence.date)
+        guard run.rearm(after: slotID, for: occurrence.alarm, now: now) else { return false }
+        if let index { snapshot.wakeRuns[index] = run }
+        else { snapshot.wakeRuns.insert(run, at: 0) }
+        data = snapshot
+        return lastSaveError == nil
+    }
+
+    func finishWakeRun(_ id: String, emergency: Bool = false) {
+        guard storageReady, lastSaveError == nil,
+              let index = data.wakeRuns.firstIndex(where: { $0.id == id && $0.outcome == nil }) else { return }
+        var snapshot = data
+        snapshot.wakeRuns[index].outcome = emergency ? .emergencyStopped : .completed
+        snapshot.wakeRuns[index].finishedAt = Date()
+        snapshot.wakeRuns[index].snoozedUntil = nil
+        snapshot.wakeRuns[index].retryAt = nil
+        data = snapshot
         if lastSaveError == nil { Task { await RoutineAlarmCoordinator.shared.refresh(self) } }
+    }
+
+    @discardableResult
+    func snoozeWakeRun(_ id: String) -> Bool {
+        guard storageReady, lastSaveError == nil,
+              let index = data.wakeRuns.firstIndex(where: { $0.id == id }),
+              let alarm = data.wakeAlarms.first(where: { $0.id == data.wakeRuns[index].alarmID && $0.enabled }) else { return false }
+        var snapshot = data
+        guard snapshot.wakeRuns[index].snooze(for: alarm, now: Date()) else { return false }
+        data = snapshot
+        guard lastSaveError == nil else { return false }
+        Task { await RoutineAlarmCoordinator.shared.refresh(self) }
+        return true
     }
 }
 struct WakeAlarmHubView: View {
     @EnvironmentObject private var store: AppStore
     @State private var draft: WakeAlarm?
+    private var alarms: [WakeAlarm] {
+        store.data.wakeAlarms.sorted {
+            let lhs = ($0.hour, $0.minute, $0.title, $0.id.uuidString)
+            let rhs = ($1.hour, $1.minute, $1.title, $1.id.uuidString)
+            return lhs < rhs
+        }
+    }
+
     var body: some View {
+        let now = Date()
+        let occurrences = WakePlanner.occurrences(data: store.data, now: now)
         List {
             Section {
                 Button("Neuer Wecker", systemImage: "plus.circle.fill") { draft = WakeAlarm.newDraft() }
@@ -48,7 +86,7 @@ struct WakeAlarmHubView: View {
                 Text(store.routineAlarmStatus).font(.caption).foregroundStyle(.secondary)
             }
             Section("Meine Wecker") {
-                ForEach(store.data.wakeAlarms) { alarm in
+                ForEach(alarms) { alarm in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Button { draft = alarm } label: { VStack(alignment: .leading) { Text(String(format: "%02d:%02d", alarm.hour, alarm.minute)).font(.system(.title, design: .rounded, weight: .semibold)); Text(alarm.title).font(.headline) } }.buttonStyle(.plain)
@@ -56,20 +94,27 @@ struct WakeAlarmHubView: View {
                             Toggle("Aktiv", isOn: Binding(get: { store.data.wakeAlarms.first { $0.id == alarm.id }?.enabled ?? false }, set: { enabled in var changed = alarm; changed.enabled = enabled; store.saveWakeAlarm(changed) })).labelsHidden()
                         }
                         Text(alarm.weekdays.sorted().map { String(TherapyDateHelper.weekdayName($0).prefix(2)) }.joined(separator: " · ") + " · " + alarm.challenge.title).font(.caption).foregroundStyle(.secondary)
-                        if let occurrence = WakePlanner.occurrences(data: store.data).first(where: { $0.alarm.id == alarm.id && $0.date > Date() }) {
+                        if let occurrence = occurrences.first(where: { $0.alarm.id == alarm.id && $0.date > now }) {
                             Text("Nächster: " + occurrence.date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
                             Button("Nächsten Termin aussetzen", systemImage: "forward.end") { var changed = alarm; changed.excludedDays.append(occurrence.date); store.saveWakeAlarm(changed) }.font(.caption)
                         }
-                        if let pending = store.data.wakeRuns.first(where: { $0.alarmID == alarm.id && $0.outcome == nil }) {
-                            NavigationLink("Offene Aufgabe fortsetzen") { WakeChallengeView(route: "wake|\(alarm.id)|\(Int(pending.scheduledAt.timeIntervalSince1970))") }
+                        if let pending = occurrences.last(where: { occurrence in
+                            occurrence.alarm.id == alarm.id && occurrence.date <= now &&
+                                store.data.wakeRuns.contains { $0.id == occurrence.id && $0.outcome == nil }
+                        }) {
+                            NavigationLink("Offene Aufgabe fortsetzen") { WakeChallengeView(route: pending.route) }
                         }
                     }.padding(.vertical, 6)
-                }.onDelete { offsets in let ids = offsets.map { store.data.wakeAlarms[$0].id }; store.data.wakeAlarms.removeAll { ids.contains($0.id) } }
+                }.onDelete { offsets in
+                    let visibleAlarms = alarms
+                    let ids = Set(offsets.map { visibleAlarms[$0].id })
+                    store.data.wakeAlarms.removeAll { ids.contains($0.id) }
+                }
                 if store.data.wakeAlarms.isEmpty { Text("Wähle Wochentage, Aufgabe und Schlummerregeln für deinen ersten Wecker.").foregroundStyle(.secondary) }
             }
             Section("So funktioniert es") {
-                Text("AlarmKit klingelt auch bei geschlossener App. „Aufgabe öffnen“ führt zur gewählten Übung. Du kannst bis zu fünf Folgealarme vorplanen; beim Bestätigen werden die übrigen entfernt.")
-                Text("iOS erlaubt weiterhin System-Stopp und das Beenden der App. Eine unbegrenzt laufende, nicht abschaltbare Sperre ist nicht möglich. Folgealarme sind begrenzt und werden beim nächsten Öffnen aufgefüllt. Ein Notfall-Stopp bleibt in der App erreichbar.").font(.footnote).foregroundStyle(.secondary)
+                Text("AlarmKit klingelt auch bei geschlossener App. Im Aufgabenmodus startet Kompass nach dem Stoppen einen neuen Wecker. Für den Fall, dass iOS die App-Aktion unterbricht, sind zusätzliche Wecker vorgeplant.")
+                Text("iOS behält die Kontrolle über System-Stopp und Berechtigungen. In der Aufgabe gibt es außerdem einen Notfall-Stopp.").font(.footnote).foregroundStyle(.secondary)
             }
             if !store.data.wakeRuns.isEmpty { Section("Letzte Bestätigungen") { ForEach(store.data.wakeRuns.filter { $0.outcome != nil }.prefix(20)) { run in HStack { Text(run.finishedAt ?? run.scheduledAt, style: .date); Spacer(); Text(run.outcome == .completed ? "Bestätigt" : "Notfall-Stopp").foregroundStyle(.secondary) } } } }
         }.therapyFormStyle().navigationTitle("Wecker & Aufstehen").navigationBarTitleDisplayMode(.inline)
@@ -95,30 +140,43 @@ struct WakeAlarmEditor: View {
                 Section("Aufgabe zum Bestätigen") {
                     Picker("Aufgabe", selection: $alarm.challenge) { ForEach(WakeChallengeKind.allCases) { Text($0.title).tag($0) } }
                         .onChange(of: alarm.challenge) { old, new in
-                            if old == .none, new != .none, alarm.followUpCount == 0 { alarm.followUpCount = 5 }
+                            if old == .none, new != .none, alarm.quickRetryEnabled == nil {
+                                alarm.quickRetryEnabled = true
+                                if alarm.followUpCount == 0 { alarm.followUpCount = 3 }
+                            }
                         }
                     if alarm.challenge == .photo { TextField("Was soll das Kamerafoto zeigen?", text: $alarm.photoObject); Text("Das frische Foto wird nach deiner Bestätigung mit deiner KI-Freigabe an OpenAI geschickt. Die Erkennung kann sich irren; ein Notfall-Stopp ist verfügbar.").font(.caption).foregroundStyle(.secondary) }
                     if alarm.challenge == .movement { Stepper("\(alarm.movementCount) sanfte Bewegungen", value: $alarm.movementCount, in: 3...20) }
                     if alarm.challenge == .steps { Stepper("\(alarm.stepCount) Schritte", value: $alarm.stepCount, in: 5...100, step: 5) }
                     if alarm.challenge != .none || alarm.followUpCount > 0 {
                         TextField("Taste am Wecker", text: $alarm.buttonTitle)
-                        Text("Die Taste „Aufgabe öffnen“ bringt dich direkt zur Aufgabe. Die Systemtaste zum Stoppen bleibt verfügbar.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if alarm.challenge != .none {
+                        Toggle("Nach Stopp erneut klingeln", isOn: Binding(
+                            get: { alarm.usesQuickRetry },
+                            set: { enabled in
+                                alarm.quickRetryEnabled = enabled
+                                if enabled && alarm.followUpCount == 0 { alarm.followUpCount = 3 }
+                            }
+                        ))
+                        if alarm.usesQuickRetry {
+                            Text("Beim Stoppen öffnet sich die Aufgabe. Nach ungefähr 12 Sekunden klingelt der nächste Alarm, bis du die Aufgabe bestätigst, schlummerst oder den Notfall-Stopp nutzt.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
-                Section("Schlummern & Folgealarme") {
+                Section("Schlummern") {
                     TextField("Name der Schlummertaste in der App", text: $alarm.snoozeTitle)
                     Stepper("\(alarm.snoozeMinutes) Minuten", value: $alarm.snoozeMinutes, in: 1...30)
                     Stepper("Maximal \(alarm.maxSnoozes) Mal", value: $alarm.maxSnoozes, in: 0...10)
-                    Toggle("Erneut klingeln bis zur Bestätigung", isOn: Binding(get: { alarm.followUpCount > 0 }, set: {
-                        alarm.followUpCount = $0 ? 5 : 0
-                    }))
-                    if alarm.followUpCount > 0 {
-                        Stepper("\(alarm.followUpCount) Folgealarme", value: $alarm.followUpCount, in: 1...5)
+                }
+                Section("Vorgeplante Folgealarme") {
+                    Stepper("\(alarm.usesQuickRetry ? max(1, alarm.followUpCount) : alarm.followUpCount) Folgealarme", value: $alarm.followUpCount, in: (alarm.usesQuickRetry ? 1 : 0)...5)
+                    if alarm.usesQuickRetry {
+                        Text("Die Folgealarme liegen jeweils 45 Sekunden auseinander.").font(.footnote).foregroundStyle(.secondary)
+                    } else if alarm.followUpCount > 0 {
                         Stepper("Alle \(alarm.followUpMinutes) Minuten", value: $alarm.followUpMinutes, in: 1...30)
-                        Text("Der letzte Folgealarm ist \(alarm.followUpCount * alarm.followUpMinutes) Minuten nach dem ersten geplant. Bestätige die Aufgabe in der App, um die verbleibenden Alarme zu entfernen.")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    Text("Notfall-Schlummern: einmal für fünf Minuten. Eingeplante Folgealarme klingeln auch bei geschlossener App.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Einzelne Tage aussetzen") {
                     DatePicker("Datum", selection: $excludedDate, in: Date()..., displayedComponents: .date)
@@ -177,6 +235,7 @@ struct WakeChallengeView: View {
     @State private var runID: String?
     @State private var answer = ""
     @State private var error: String?
+    @State private var now = Date()
     @State private var camera = false
     @State private var jpeg: Data?
     @State private var verifying = false
@@ -189,16 +248,27 @@ struct WakeChallengeView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if let run, let alarm {
                     Label(alarm.title, systemImage: "sun.max.fill").font(.title2.bold()).foregroundStyle(Color.accentColor)
-                    if run.outcome != nil { Label(run.outcome == .completed ? "Bestätigt. Verbleibende Wecker werden entfernt." : "Notfall-Stopp gespeichert.", systemImage: "checkmark.circle.fill"); Button("Fertig") { dismiss() }.buttonStyle(.glassProminent) }
-                    else if run.scheduledAt > Date() { Text("Dieser Wecker ist für später geplant."); Text(run.scheduledAt, style: .date); Text(run.scheduledAt, style: .time) }
-                    else {
-                        if let until = run.snoozedUntil, until > Date() { Text("Schlummern bis " + until.formatted(date: .omitted, time: .shortened)).font(.headline) }
+                    if let outcome = run.outcome {
+                        Label(outcome == .completed ? "Aufgabe erledigt" : "Notfall-Stopp gespeichert", systemImage: "checkmark.circle.fill")
+                        Button("Fertig") { dismiss() }.buttonStyle(.glassProminent)
+                    } else if let until = run.snoozedUntil, until > now {
+                        Label("Schlummern bis " + until.formatted(date: .omitted, time: .shortened), systemImage: "zzz")
+                            .font(.headline)
+                        Button("Fertig") { dismiss() }.buttonStyle(.glass)
+                    } else {
                         challengeContent(alarm, run: run)
+                        let remaining = run.remainingSnoozes(for: alarm)
                         Divider()
-                        Button((alarm.snoozeTitle.isEmpty ? "Schlummern" : alarm.snoozeTitle) + " · \(alarm.snoozeMinutes) Min. (\(run.snoozes)/\(alarm.maxSnoozes))", systemImage: "zzz") { movement.stop(); store.snoozeWakeRun(run.id) }.buttonStyle(.glass).disabled(run.snoozes >= alarm.maxSnoozes || verifying)
-                        Button("Notfall-Schlummern · 5 Minuten", systemImage: "clock") { movement.stop(); store.snoozeWakeRun(run.id, emergency: true) }.disabled(run.emergencySnoozeUsed || verifying)
+                        Button((alarm.snoozeTitle.isEmpty ? "Schlummern" : alarm.snoozeTitle) + " · \(alarm.snoozeMinutes) Min.", systemImage: "zzz") {
+                            if store.snoozeWakeRun(run.id) { movement.stop(); dismiss() }
+                        }
+                        .buttonStyle(.glass)
+                        .disabled(remaining == 0 || verifying)
+                        Text(remaining == 0 ? "Kein Schlummern mehr übrig" : "Noch \(remaining) von \(alarm.snoozeLimit) Mal schlummern")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if run.outcome == nil {
                         Button("Notfall-Stopp", role: .destructive) { confirmEmergency = true }
-                        Text("Folgealarme sind vorgeplant. Das iPhone kann den Systemalarm stoppen; die App kann das nicht sperren. Eine offene Aufgabe bleibt hier erhalten.").font(.caption).foregroundStyle(.secondary)
                     }
                 } else { Text("Dieser Wecker ist nicht mehr aktiv oder der Termin ist abgelaufen.") }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -206,15 +276,29 @@ struct WakeChallengeView: View {
             }
         }.navigationTitle("Aufstehen").navigationBarTitleDisplayMode(.inline)
             .onAppear { openRun() }.onDisappear { movement.stop(); jpeg = nil }
-            .onChange(of: phase) { _, new in if new != .active { movement.stop() } }
+            .onChange(of: route) { _, _ in openRun() }
+            .onChange(of: phase) { _, new in
+                if new == .active { now = Date() }
+                if new == .background { movement.stop() }
+            }
+            .task(id: run?.snoozedUntil) {
+                now = Date()
+                guard let until = run?.snoozedUntil, until > now else { return }
+                do { try await Task.sleep(for: .seconds(until.timeIntervalSince(now))) } catch { return }
+                now = Date()
+            }
             .sheet(isPresented: $camera) { FreshAlarmCamera { jpeg = $0; camera = false } }
             .alert("Wecker für diesen Termin stoppen?", isPresented: $confirmEmergency) { Button("Zurück", role: .cancel) {}; Button("Notfall-Stopp", role: .destructive) { movement.stop(); if let runID { store.finishWakeRun(runID, emergency: true) } } } message: { Text("Die Aufgabe wird als Notfall-Stopp protokolliert. Die nächsten regulären Wecker bleiben aktiv.") }
     }
     private func openRun() {
-        let parts = route.split(separator: "|")
-        guard parts.count == 3, let id = UUID(uuidString: String(parts[1])), let stamp = TimeInterval(parts[2]) else { return }
-        runID = store.ensureWakeRun(alarmID: id, scheduledAt: Date(timeIntervalSince1970: stamp))
-        if let runID, (run?.scheduledAt ?? .distantFuture) <= Date() { TherapyHomeService.shared.run(for: id, occurrenceID: runID) }
+        answer = ""
+        error = nil
+        jpeg = nil
+        movement.stop()
+        runID = store.ensureWakeRun(route: route)
+        if let run, run.outcome == nil {
+            TherapyHomeService.shared.run(for: run.alarmID, occurrenceID: run.id)
+        }
     }
     @ViewBuilder private func challengeContent(_ alarm: WakeAlarm, run: WakeRun) -> some View {
         switch alarm.challenge {

@@ -96,6 +96,7 @@ struct DailyRoutine: Codable, Equatable, Identifiable {
     var everydayMoment: EverydayMoment?
     var everydayExcludedDays: [Date]?
     var everydayWorkdayOnly: Bool?
+    var everydayLocation: String?
 }
 
 enum RoutineOutcome: String, Codable, Hashable { case done, skipped }
@@ -538,6 +539,7 @@ struct EverydayPlanImport: Decodable {
         let minute: Int?
         let moment: EverydayMoment?
         let workdayOnly: Bool?
+        let location: String?
     }
 
     static let maxBytes = 128 * 1024
@@ -553,7 +555,7 @@ struct EverydayPlanImport: Decodable {
               Set(plan.entries.map(\.id)).count == plan.entries.count else { throw invalidFile }
         return try plan.entries.map { item in
             let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (1...100).contains(title.count), item.details.count <= 1000,
+            guard (1...100).contains(title.count), item.details.count <= 1000, (item.location?.count ?? 0) <= 200,
                   (1...7).contains(item.weekdays.count), item.weekdays.allSatisfy({ (1...7).contains($0) }),
                   Set(item.weekdays).count == item.weekdays.count,
                   symbols.contains(item.symbol) else { throw invalidFile }
@@ -568,7 +570,7 @@ struct EverydayPlanImport: Decodable {
             }
             return DailyRoutine(id: item.id, createdAt: now, title: title, symbol: item.symbol,
                                 details: item.details, times: [time], remindersEnabled: false,
-                                repeatUntilDone: false, appleReminders: false, everydayMoment: item.moment, everydayWorkdayOnly: item.workdayOnly)
+                                repeatUntilDone: false, appleReminders: false, everydayMoment: item.moment, everydayWorkdayOnly: item.workdayOnly, everydayLocation: item.location)
         }
     }
 
@@ -577,11 +579,21 @@ struct EverydayPlanImport: Decodable {
     ])
 }
 
+struct EverydayAppointment {
+    enum Kind { case therapy, assistedLiving }
+    let kind: Kind
+    let title: String
+    let detail: String
+    let location: String?
+    var completed = false
+}
+
 struct EverydayEntry: Identifiable {
     enum Source {
         case routine(DailyRoutine, RoutineOccurrence, RoutineOutcome?)
         case task(WeeklyTask)
         case wake(WakeOccurrence, WakeRunOutcome?)
+        case appointment(EverydayAppointment)
     }
 
     let id: String
@@ -597,18 +609,21 @@ struct EverydayEntry: Identifiable {
         case .routine(_, _, let outcome): outcome == .done
         case .task(let task): task.completed
         case .wake(_, let outcome): outcome == .completed
+        case .appointment(let appointment): appointment.completed
         }
     }
     var skipped: Bool {
         switch source {
         case .routine(_, _, let outcome): outcome == .skipped
         case .wake(_, let outcome): outcome == .emergencyStopped
-        case .task: false
+        case .task, .appointment: false
         }
     }
     var isTask: Bool {
-        if case .wake = source { return false }
-        return true
+        switch source {
+        case .routine, .task: true
+        case .wake, .appointment: false
+        }
     }
 }
 
@@ -652,6 +667,41 @@ enum EverydayPlanner {
             guard start <= occurrence.date, occurrence.date < end else { return nil }
             return EverydayEntry(id: occurrence.id, date: occurrence.date, source: .wake(occurrence, wakeOutcomes[occurrence.id]))
         }
-        return entries.sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+        entries += appointments(data: data, from: start, until: end, days: days, calendar: calendar)
+        var seen = Set<String>()
+        return entries.filter { seen.insert($0.id).inserted }
+            .sorted { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
+    }
+
+    private static func appointments(data: AppData, from start: Date, until end: Date, days: Int,
+                                     calendar: Calendar) -> [EverydayEntry] {
+        let schedule = data.schedule
+        var entries: [EverydayEntry] = []
+        if data.profile.onboardingCompleted || schedule != TherapySchedule() || !data.profile.therapistName.isEmpty {
+            let titles = Dictionary((schedule.extraAppointments ?? []).map { ($0.date, $0.title) },
+                                    uniquingKeysWith: { first, _ in first })
+            let dates = TherapyDateHelper.occurrences(schedule: schedule, after: start, count: 52, calendar: calendar)
+            for date in dates.prefix(while: { $0 < end }) {
+                let detail = data.profile.therapistName.isEmpty ? "Therapie" : "Therapie bei " + data.profile.therapistName
+                let appointment = EverydayAppointment(kind: .therapy, title: titles[date] ?? "Therapie",
+                                                       detail: detail, location: schedule.location)
+                entries.append(.init(id: "appointment.therapy.\(Int(date.timeIntervalSince1970))", date: date, source: .appointment(appointment)))
+            }
+        }
+        let storedVisits = Dictionary(data.assistedLivingAppointments.map { ($0.id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+        let visits = AssistedLivingPlanner.upcoming(data, now: start, days: days, calendar: calendar)
+        for visit in visits where start <= visit.date && visit.date < end {
+            let location = visit.appointmentID.flatMap { storedVisits[$0]?.location }
+                ?? (visit.kind == .homeVisit ? data.assistedLivingSettings.defaultLocation : nil)
+            let appointment = EverydayAppointment(kind: .assistedLiving, title: visit.title, detail: visit.kind.title, location: location)
+            entries.append(.init(id: "appointment.bewo." + visit.id, date: visit.date, source: .appointment(appointment)))
+        }
+        for visit in data.assistedLivingAppointments where visit.status == .done && start <= visit.date && visit.date < end {
+            let appointment = EverydayAppointment(kind: .assistedLiving, title: visit.title,
+                                                   detail: visit.kind.title, location: visit.location, completed: true)
+            entries.append(.init(id: "appointment.bewo.appointment.\(visit.id)", date: visit.date, source: .appointment(appointment)))
+        }
+        return entries
     }
 }

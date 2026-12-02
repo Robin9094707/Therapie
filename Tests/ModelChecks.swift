@@ -345,13 +345,57 @@ struct ModelChecks {
 
         let plain = WakeAlarm.newDraft()
         try expect(plain.challenge == .none && plain.followUpCount == 0, "A new standard alarm has no challenge or retries")
-        data.wakeAlarms = [WakeAlarm(hour: 6, minute: 0, weekdays: Array(1...7), followUpCount: 5, followUpMinutes: 30)]
+        data.wakeAlarms = [WakeAlarm(hour: 6, minute: 0, weekdays: Array(1...7), followUpCount: 5, followUpMinutes: 30, quickRetryEnabled: false)]
         let wake = WakePlanner.slots(data: data, now: now, calendar: calendar)
         try expect(wake.contains { $0.wakeRetry == 5 && $0.fireAt == wake[0].fireAt.addingTimeInterval(150 * 60) },
                    "Wake follow-ups can span 150 minutes")
         let admitted = CompanionAlarmPlanner.admitted(wake, budget: 10)
         try expect(admitted.filter { $0.wakeRetry == 0 }.count >= 5 && admitted.contains { ($0.wakeRetry ?? 0) > 0 },
                    "A saturated alarm queue keeps upcoming regular wakes and some retries")
+
+        var alarm = data.wakeAlarms[0]
+        alarm.quickRetryEnabled = true
+        alarm.maxSnoozes = 3
+        data.wakeAlarms = [alarm]
+        let occurrence = WakePlanner.occurrences(data: data, now: now, calendar: calendar).first { $0.date > now }!
+        let initial = WakePlanner.slots(data: data, now: now, calendar: calendar).filter { $0.route == occurrence.route }
+        try expect(CompanionAlarmPlanner.coalesced(initial).count == 6, "Pre-planned AlarmKit backups stay separate")
+        try expect(initial[1].fireAt == occurrence.date.addingTimeInterval(45), "Backup alarms keep ringing if the stop intent cannot run")
+        var run = WakeRun(id: occurrence.id, alarmID: alarm.id, scheduledAt: occurrence.date)
+        let stopped = occurrence.date.addingTimeInterval(3)
+        try expect(run.rearm(after: initial[0].id, for: alarm, now: stopped), "Stopping an active challenge schedules another alarm")
+        try expect(!run.rearm(after: initial[0].id, for: alarm, now: stopped), "A repeated system callback cannot change the active generation")
+        data.wakeRuns = [run]
+        let restarted = WakePlanner.slots(data: data, now: stopped, calendar: calendar).filter { $0.route == occurrence.route }
+        try expect(restarted.first?.fireAt == stopped.addingTimeInterval(12) &&
+                   restarted.allSatisfy { $0.id.hasPrefix(occurrence.id + ".r1.") }, "Retry replaces the original sequence with the 12-second alarm")
+        var snoozeClock = restarted[0].fireAt
+        for expected in [2, 1, 0] {
+            try expect(run.snooze(for: alarm, now: snoozeClock), "A remaining snooze can be used")
+            try expect(run.remainingSnoozes(for: alarm) == expected &&
+                       !run.snooze(for: alarm, now: snoozeClock), "Rapid taps consume one snooze")
+            snoozeClock = run.snoozedUntil!
+        }
+        try expect(!run.snooze(for: alarm, now: snoozeClock), "The fourth snooze is refused")
+        run.outcome = .completed
+        data.wakeRuns = [run]
+        try expect(!run.rearm(after: restarted[0].id, for: alarm, now: snoozeClock) &&
+                   WakePlanner.slots(data: data, now: snoozeClock, calendar: calendar).allSatisfy { $0.route != occurrence.route },
+                   "Solving cancels retries, including delayed callbacks")
+        let olderAlarm = try JSONDecoder().decode(WakeAlarm.self, from: JSONEncoder().encode(WakeAlarm(followUpCount: 2)))
+        try expect(olderAlarm.quickRetryEnabled == nil && olderAlarm.usesQuickRetry && olderAlarm.snoozeLimit == 3,
+                   "Version 8 settings still decode and active challenge follow-ups adopt quick retry")
+
+        data.schedule.location = "Therapiepraxis"
+        data.schedule.extraAppointments = [.init(date: monday, title: "Zusatztermin")]
+        data.assistedLivingAppointments = [.init(date: tuesday, title: "BeWo-Besuch", location: "Zuhause")]
+        let withAppointments = EverydayPlanner.entries(data: data, from: start, days: 7)
+        let places = withAppointments.compactMap { entry -> String? in
+            guard case .appointment(let appointment) = entry.source else { return nil }
+            return appointment.location
+        }
+        try expect(places.contains("Therapiepraxis") && places.contains("Zuhause") &&
+                   Set(withAppointments.map(\.id)).count == withAppointments.count, "Alltag shows appointments and locations once")
     }
 
 }
