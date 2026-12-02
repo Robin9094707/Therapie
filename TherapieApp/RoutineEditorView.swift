@@ -15,6 +15,7 @@ struct RoutineEditorView: View {
             Form {
                 Section("Deine Routine") {
                     TextField("Name, z. B. Morgenroutine", text: $routine.title)
+                    TextField("Ort (optional)", text: Binding(get: { routine.everydayLocation ?? "" }, set: { routine.everydayLocation = String($0.prefix(200)) }))
                     Picker("Symbol", selection: $routine.symbol) { ForEach(Array(symbols.enumerated()), id: \.element) { index, value in Label(symbolTitles[index], systemImage: value).tag(value) } }.pickerStyle(.menu)
                     TextField("Eigene Hinweise / Vorbereitung", text: $routine.details, axis: .vertical).lineLimit(2...6)
                     Toggle("Aktiv", isOn: $routine.enabled)

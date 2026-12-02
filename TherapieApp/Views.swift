@@ -263,7 +263,11 @@ struct RootView: View {
     private func presentRequested() {
         // One stable presentation owner. Other requests wait for this sheet to close. UIKit's state is read
         // directly because a captured `scenePhase` can be stale inside long-running tasks.
-        guard modal == nil, !showSplash, store.storageReady, UIApplication.shared.applicationState != .background else { return }
+        guard !showSplash, store.storageReady, UIApplication.shared.applicationState != .background else { return }
+        if case .apple(let current)? = modal, current.hasPrefix("wake|"), store.notificationApplePage == current {
+            store.notificationApplePage = nil
+        }
+        guard modal == nil else { return }
         if let page = store.notificationApplePage { store.notificationApplePage = nil; modal = .apple(page) }
         else if showPermissions { showPermissions = false; modal = .permissions }
         else if store.notificationSession { store.notificationSession = false; modal = .session }

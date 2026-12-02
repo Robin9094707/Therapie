@@ -6,11 +6,11 @@ import sys
 
 app = Path(sys.argv[1])
 info = plistlib.loads((app / "Info.plist").read_bytes())
-assert info["CFBundleShortVersionString"] == "8000.0.0"
+assert info["CFBundleShortVersionString"] == "9000.0.0"
 assert info["CFBundleIdentifier"] == "eu.rjuhas.therapie", "Existing app identity must be preserved"
 assert info["CFBundleDevelopmentRegion"] == "de"
 assert "de" in info["CFBundleLocalizations"]
-assert info["CFBundleVersion"] == "33", "Expected release build number"
+assert info["CFBundleVersion"] == "34", "Expected release build number"
 assert info["CFBundleDisplayName"] == "Kompass", "Expected the Kompass display name"
 assert "therapie" in info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], "Widget deep-link scheme missing"
 assert info["UIDeviceFamily"] == [1], "Expected a native iPhone target"
@@ -32,6 +32,7 @@ assert widget["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetk
 assert (extension / "Metadata.appintents" / "extract.actionsdata").is_file(), "Widget configuration metadata missing"
 assert widget["CFBundleIdentifier"] == "eu.rjuhas.therapie.liveactivity"
 assert widget["CFBundleShortVersionString"] == info["CFBundleShortVersionString"]
+assert widget["CFBundleVersion"] == info["CFBundleVersion"]
 assert (extension / widget["CFBundleExecutable"]).is_file(), "Compiled Live Activity executable missing"
 metadata = json.loads((app / "Metadata.appintents" / "extract.actionsdata").read_bytes())
 shortcuts = metadata["autoShortcuts"]

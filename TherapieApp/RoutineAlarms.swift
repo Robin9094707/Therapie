@@ -28,6 +28,30 @@ struct OpenCompanionReminderIntent: LiveActivityIntent {
         return .result()
     }
 }
+struct OpenWakeChallengeIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "Aufsteh-Aufgabe öffnen"
+    static var openAppWhenRun = true
+
+    @Parameter(title: "Aufgabe") var route: String
+    @Parameter(title: "Wecker") var slotID: String
+
+    init() {}
+    init(slot: CompanionAlarmSlot) {
+        route = slot.route
+        slotID = slot.id
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        let store = TherapyIntentRuntime.store()
+        let rearmed = store.rearmWakeChallenge(route: route, slotID: slotID)
+        UserDefaults.standard.set(route, forKey: "therapy.companion.open")
+        TherapyIntentSignal.post()
+        if rearmed { await RoutineAlarmCoordinator.shared.refresh(store) }
+        return .result()
+    }
+}
+
 @MainActor
 final class RoutineAlarmCoordinator {
     static let shared = RoutineAlarmCoordinator()
@@ -44,7 +68,7 @@ final class RoutineAlarmCoordinator {
     }
     func refresh(_ store: AppStore) async {
         refreshRequested = true
-        guard worker == nil else { return }
+        if let worker { await worker.value; return }
         // This unstructured worker owns its lifetime. A canceled notification refresh
         // cannot abort alarm reconciliation or discard a newer queued snapshot.
         let task = Task { @MainActor [weak self, weak store] in
@@ -70,8 +94,8 @@ final class RoutineAlarmCoordinator {
                 guard store.lastSaveError == nil else { return }
             } catch { store.routineAlarmStatus = "Alte Therapie-Wecker konnten noch nicht entfernt werden: " + error.localizedDescription; return }
         }
-        let candidates = CompanionAlarmPlanner.candidates(store.data)
-        let desired = CompanionAlarmPlanner.admitted(CompanionAlarmPlanner.coalesced(candidates))
+        let candidates = CompanionAlarmPlanner.coalesced(CompanionAlarmPlanner.candidates(store.data))
+        let desired = CompanionAlarmPlanner.admitted(candidates)
         var owned = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: String] ?? [:]
         func wakeAlarm(for slot: CompanionAlarmSlot) -> WakeAlarm? {
             let parts = slot.route.split(separator: "|")
@@ -87,8 +111,9 @@ final class RoutineAlarmCoordinator {
             return alarm.buttonTitle.isEmpty ? "Aufgabe öffnen" : String(alarm.buttonTitle.prefix(30))
         }
         func key(_ slot: CompanionAlarmSlot) -> String {
-            let behavior = opensOnStop(slot) ? "" : "|system-stop"
-            let digest = SHA256.hash(data: Data((slot.title + "|" + slot.route + "|" + buttonTitle(slot) + behavior).utf8)).map { String(format: "%02x", $0) }.joined()
+            let behavior = slot.wakeQuickRetry ? "wake-rearm" : (opensOnStop(slot) ? "open" : "system-stop")
+            let signature = [slot.title, slot.route, buttonTitle(slot), behavior, String(Int(slot.fireAt.timeIntervalSince1970))].joined(separator: "|")
+            let digest = SHA256.hash(data: Data(signature.utf8)).map { String(format: "%02x", $0) }.joined()
             return slot.id + "." + digest
         }
         let valid = Set(desired.map(key))
@@ -125,9 +150,12 @@ final class RoutineAlarmCoordinator {
                 let button = AlarmButton(text: LocalizedStringResource(stringLiteral: buttonTitle(slot)), textColor: .white, systemImageName: "arrow.up.forward.app")
                 let alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: String(slot.title.prefix(100))), secondaryButton: button, secondaryButtonBehavior: .custom)
                 let attributes = AlarmAttributes(presentation: AlarmPresentation(alert: alert), metadata: TherapyAlarmMetadata(category: "companion", offsetMinutes: 0), tintColor: store.data.accentTheme.color)
-                let open = OpenCompanionReminderIntent(route: slot.route)
+                guard slot.fireAt > Date() else { continue }
+                let open: any LiveActivityIntent = slot.wakeQuickRetry
+                    ? OpenWakeChallengeIntent(slot: slot)
+                    : OpenCompanionReminderIntent(route: slot.route)
                 let configuration = AlarmManager.AlarmConfiguration<TherapyAlarmMetadata>.alarm(
-                    schedule: .fixed(slot.fireAt), attributes: attributes, stopIntent: opensOnStop(slot) ? open : nil, secondaryIntent: open
+                    schedule: .fixed(slot.fireAt), attributes: attributes, stopIntent: (slot.wakeQuickRetry || opensOnStop(slot)) ? open : nil, secondaryIntent: open
                 )
                 _ = try await AlarmManager.shared.schedule(id: id, configuration: configuration)
                 guard generation == revision else {
@@ -141,7 +169,7 @@ final class RoutineAlarmCoordinator {
             let earliest = desired.first?.fireAt.formatted(date: .abbreviated, time: .shortened) ?? "–"
             let latest = desired.last?.fireAt.formatted(date: .abbreviated, time: .shortened) ?? "–"
             store.routineAlarmStatus = desired.isEmpty ? "Keine optionalen Wecker geplant." : "\(desired.count) Wecker beim iPhone eingeplant. Als Nächstes: \(earliest). Letzter: \(latest)."
-            if CompanionAlarmPlanner.coalesced(candidates).count > desired.count {
+            if candidates.count > desired.count {
                 store.routineAlarmStatus += " Die Weckerliste ist voll. Öffne die App regelmäßig, damit weitere Zeiten eingeplant werden."
             }
         } catch { store.routineAlarmStatus = "Wecker konnten nicht vollständig eingerichtet werden: " + error.localizedDescription }

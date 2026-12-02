@@ -14,6 +14,7 @@ struct EverydayPlannerView: View {
     @State private var confirmImport = false
     @State private var importing = false
     @State private var feedback: String?
+    @State private var showResolved = false
 
     private enum Mode: String, CaseIterable, Identifiable {
         case day = "Tag", week = "Woche"
@@ -26,22 +27,31 @@ struct EverydayPlannerView: View {
     var body: some View {
         TherapyScreen {
             let entries = EverydayPlanner.entries(data: store.data, from: days.first ?? date, days: 7, calendar: calendar)
-            VStack(alignment: .leading, spacing: 16) {
-                overview(entries)
+            let today = entries.filter { calendar.isDate($0.date, inSameDayAs: date) }
+            LazyVStack(alignment: .leading, spacing: 16) {
+                overview(mode == .day ? today : entries)
                 if mode == .day {
-                    dayTimeline(entries.filter { calendar.isDate($0.date, inSameDayAs: date) })
+                    dayTimeline(today)
                 } else {
                     weekOverview(entries)
                 }
-                shortcuts
+                if let error = store.lastSaveError {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.red)
+                }
             }
         }
         .navigationTitle("Alltag")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { WakeAlarmHubView() } label: { Label("Wecker", systemImage: "alarm") }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("Eintrag planen", systemImage: "plus") { newEntry() }
-                    Button("Wecker stellen", systemImage: "alarm") { alarmDraft = WakeAlarm.newDraft() }
+                    Button("Wecker stellen", systemImage: "alarm.badge.plus") { alarmDraft = WakeAlarm.newDraft() }
+                    NavigationLink { TasksView() } label: { Label("Wochenaufgaben", systemImage: "checklist") }
+                    NavigationLink { EverydayHubView() } label: { Label("Alltagsfunktionen", systemImage: "ellipsis.circle") }
                     Button("Alltagsplan importieren", systemImage: "square.and.arrow.down") { importing = true }
                     if date >= calendar.startOfDay(for: Date()), mode == .day, !workdayRules.isEmpty {
                         Button(workdaySkipped ? "Arbeitstag wieder einplanen" : "Arbeitstag aussetzen",
@@ -51,10 +61,11 @@ struct EverydayPlannerView: View {
                             if snapshot != store.data { store.data = snapshot }
                         }
                     }
-                } label: { Label("Hinzufügen", systemImage: "plus") }
+                } label: { Label("Hinzufügen und Optionen", systemImage: "plus") }
                 .accessibilityIdentifier("everyday.add")
             }
         }
+        .onChange(of: date) { _, _ in showResolved = false }
         .sheet(item: $draft) { EverydayEntryEditor(routine: $0, day: date) }
         .sheet(item: $advancedDraft) { RoutineEditorView(routine: $0) }
         .sheet(item: $editingTask) { WeeklyTaskEditorView(task: $0) }
@@ -144,16 +155,13 @@ struct EverydayPlannerView: View {
                         }
                     }
                 }
-                let period = mode == .day ? entries.filter { calendar.isDate($0.date, inSameDayAs: date) } : entries
-                let tasks = period.filter { $0.isTask && !$0.skipped && $0.moment != .beforeVisit }
+                let tasks = entries.filter { $0.isTask && !$0.skipped && $0.moment != .beforeVisit }
                 let done = tasks.filter(\.done).count
                 HStack(spacing: 10) {
                     if !tasks.isEmpty {
                         Text("\(done) von \(tasks.count) erledigt")
                             .font(.footnote.weight(.semibold))
                             .accessibilityIdentifier("everyday.progress")
-                    } else {
-                        Text("Keine Aufgaben eingeplant").font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     Button("Heute") { date = Date(); mode = .day }
@@ -192,23 +200,30 @@ struct EverydayPlannerView: View {
     }
 
     @ViewBuilder private func dayTimeline(_ entries: [EverydayEntry]) -> some View {
-        let scheduled = entries.filter { $0.moment != .beforeVisit }
-        let visits = entries.filter { $0.moment == .beforeVisit }
-        if scheduled.isEmpty {
-            GlassCard {
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader(title: "Platz für deinen Tag", icon: "calendar.badge.plus", subtitle: "Plane einen einzelnen Termin oder eine wiederkehrende Routine.")
-                    Button("Eintrag planen", systemImage: "plus") { newEntry() }.buttonStyle(.glass)
-                }
+        let scheduled = entries.filter { $0.moment != .beforeVisit && !$0.done && !$0.skipped }
+        let visits = entries.filter { $0.moment == .beforeVisit && !$0.done && !$0.skipped }
+        let resolved = entries.filter { $0.done || $0.skipped }
+
+        if entries.isEmpty {
+            VStack(spacing: 12) {
+                Label("Für diesen Tag ist nichts geplant", systemImage: "calendar")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button("Eintrag planen", systemImage: "plus") { newEntry() }.buttonStyle(.glass)
             }
-        } else {
-            VStack(alignment: .leading, spacing: 13) {
-                Text("Zeitleiste").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                ForEach(dayGroups(scheduled)) { group in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(group.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(group.entries) { entry in row(entry) }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 24)
+        }
+        if !scheduled.isEmpty {
+            SwiftUI.TimelineView(.periodic(from: .now, by: 60)) { context in
+                let nextID = calendar.isDate(date, inSameDayAs: context.date)
+                    ? scheduled.first { $0.moment == nil && $0.date >= context.date }?.id : nil
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(dayGroups(scheduled)) { group in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(group.title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(group.entries) { entry in row(entry, next: entry.id == nextID) }
+                        }
                     }
                 }
             }
@@ -216,10 +231,18 @@ struct EverydayPlannerView: View {
         if !visits.isEmpty {
             GlassCard {
                 DisclosureGroup {
-                    VStack(spacing: 4) {
-                        ForEach(visits) { entry in row(entry, compact: true) }
-                    }.padding(.top, 8)
+                    ForEach(visits) { entry in row(entry, compact: true) }
                 } label: { Label("Vor einem Besuch", systemImage: "house").font(.headline) }
+            }
+        }
+        if !resolved.isEmpty {
+            GlassCard {
+                DisclosureGroup(isExpanded: $showResolved) {
+                    ForEach(resolved) { entry in row(entry) }
+                } label: {
+                    Label("Erledigt und ausgelassen (\(resolved.count))", systemImage: "checkmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                }
             }
         }
     }
@@ -241,98 +264,55 @@ struct EverydayPlannerView: View {
     }
 
     private func weekOverview(_ entries: [EverydayEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Deine Woche").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        let byDay = Dictionary(grouping: entries.filter { $0.moment != .beforeVisit }) {
+            calendar.startOfDay(for: $0.date)
+        }
+        return VStack(alignment: .leading, spacing: 0) {
             ForEach(days, id: \.self) { day in
-                let items = entries.filter { calendar.isDate($0.date, inSameDayAs: day) && $0.moment != .beforeVisit }
-                let open = items.filter { $0.isTask && !$0.done && !$0.skipped }.count
-                let alarms = items.filter { !$0.isTask }.count
+                let items = (byDay[day] ?? []).filter { !$0.done && !$0.skipped }
                 Button {
                     date = day
                     mode = .day
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(alignment: .top, spacing: 12) {
                         TherapyIconTile(icon: calendar.isDateInToday(day) ? "sun.max.fill" : "calendar")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(day.formatted(.dateTime.weekday(.wide).day().month())).font(.headline)
-                            Text(weekSummary(items: items, open: open, alarms: alarms))
-                                .font(.subheadline).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(calendar.isDateInToday(day) ? "Heute · " + day.formatted(.dateTime.day().month()) :
+                                    day.formatted(.dateTime.weekday(.wide).day().month()))
+                                .font(.headline)
+                            if items.isEmpty {
+                                Text("Nichts offen").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            ForEach(items.prefix(3)) { entry in
+                                Text(accessibilityTime(entry, short: true) + " · " + title(entry))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            }
+                            if items.count > 3 {
+                                Text("+ \(items.count - 3) weitere").font(.footnote).foregroundStyle(.secondary)
+                            }
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     }
-                    .padding(12)
-                    .therapyGlass(in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 4)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("everyday.week.day")
-            }
-            NavigationLink {
-                TasksView()
-            } label: {
-                Label("Alle Wochenaufgaben", systemImage: "checklist")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .buttonStyle(.glass)
-            .padding(.top, 4)
-        }
-    }
-
-    private func weekSummary(items: [EverydayEntry], open: Int, alarms: Int) -> String {
-        if items.isEmpty { return "Noch frei" }
-        var pieces: [String] = []
-        if open > 0 { pieces.append(open == 1 ? "1 Aufgabe offen" : "\(open) Aufgaben offen") }
-        else if items.contains(where: \.isTask) { pieces.append("Keine offenen Aufgaben") }
-        if alarms > 0 { pieces.append(alarms == 1 ? "1 Wecker" : "\(alarms) Wecker") }
-        return pieces.joined(separator: " · ")
-    }
-
-    private var shortcuts: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            NavigationLink {
-                WakeAlarmHubView()
-            } label: {
-                shortcutLabel("Wecker & Aufgaben", detail: "Klingeln, Schlummern und Folgealarme einstellen", icon: "alarm.fill", tint: .orange)
-            }.buttonStyle(.plain)
-            NavigationLink {
-                EverydayHubView()
-            } label: {
-                shortcutLabel("Weitere Alltagsfunktionen", detail: "Routinen verwalten, Erinnerungen und Hilfen", icon: "ellipsis.circle.fill", tint: .accentColor)
-            }.buttonStyle(.plain)
-            if let error = store.lastSaveError {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+                if day != days.last { Divider() }
             }
         }
     }
 
-    private func shortcutLabel(_ title: String, detail: String, icon: String, tint: Color) -> some View {
-        HStack(spacing: 12) {
-            TherapyIconTile(icon: icon, size: 36, tint: tint)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
-        }
-        .padding(12)
-        .therapyGlass(in: RoundedRectangle(cornerRadius: 16))
-        .contentShape(Rectangle())
-    }
-
-    private func row(_ entry: EverydayEntry, compact: Bool = false) -> some View {
+    private func row(_ entry: EverydayEntry, compact: Bool = false, next: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 8) {
             if !compact && !typeSize.isAccessibilitySize {
-                VStack(spacing: 5) {
-                    clock(entry).multilineTextAlignment(.center)
-                    Circle().fill(Color.accentColor.opacity(0.5)).frame(width: 6, height: 6)
-                    Rectangle().fill(Color.accentColor.opacity(0.17)).frame(width: 1, height: 12)
-                }
-                .frame(width: 58)
-                .padding(.top, 13)
+                clock(entry)
+                    .frame(width: 62, alignment: .trailing)
+                    .padding(.top, 12)
                 .accessibilityHidden(true)
             }
             HStack(alignment: .top, spacing: 8) {
@@ -341,9 +321,15 @@ struct EverydayPlannerView: View {
                 Button { open(entry) } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         if !compact && typeSize.isAccessibilitySize { clock(entry) }
+                        if next {
+                            Text("Als Nächstes").font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
+                        }
                         Text(title(entry)).font(.headline)
+                        if let place = location(entry), !place.isEmpty {
+                            Label(place, systemImage: "mappin").font(.footnote).foregroundStyle(.secondary)
+                        }
                         if let detail = detail(entry) {
-                            Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                            Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         }
                         if entry.done || entry.skipped {
                             Text(entry.done ? "Erledigt" : (entry.isTask ? "Ausgelassen" : "Gestoppt"))
@@ -359,10 +345,11 @@ struct EverydayPlannerView: View {
                 .accessibilityHint(compact ? "" : accessibilityTime(entry))
                 rowAction(entry)
             }
-            .padding(.leading, 9)
+            .padding(.leading, 8)
             .padding(.trailing, 4)
-            .therapyGlass(in: RoundedRectangle(cornerRadius: 15))
         }
+        .padding(.vertical, 3)
+        .background(next ? Color.accentColor.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func clock(_ entry: EverydayEntry) -> some View {
@@ -407,6 +394,7 @@ struct EverydayPlannerView: View {
         case .routine(let routine, _, _): routine.symbol
         case .task: "checklist"
         case .wake: "alarm.fill"
+        case .appointment(let appointment): appointment.kind == .therapy ? "calendar.badge.clock" : "person.2.fill"
         }
     }
 
@@ -415,6 +403,7 @@ struct EverydayPlannerView: View {
         case .routine(let routine, _, _): routine.title
         case .task(let task): task.title
         case .wake(let occurrence, _): occurrence.alarm.title
+        case .appointment(let appointment): appointment.title
         }
     }
 
@@ -427,7 +416,17 @@ struct EverydayPlannerView: View {
         case .task(let task):
             return task.smallStep?.isEmpty == false ? task.smallStep : "Wochenaufgabe"
         case .wake(let occurrence, _):
-            return occurrence.alarm.challenge == .none ? "Wecker" : "Wecker · " + occurrence.alarm.challenge.title
+            return occurrence.alarm.challenge == .none ? "Wecker" : occurrence.alarm.challenge.title
+        case .appointment(let appointment):
+            return appointment.title == appointment.detail ? nil : appointment.detail
+        }
+    }
+
+    private func location(_ entry: EverydayEntry) -> String? {
+        switch entry.source {
+        case .routine(let routine, _, _): routine.everydayLocation
+        case .appointment(let appointment): appointment.location
+        case .task, .wake: nil
         }
     }
 
@@ -438,6 +437,9 @@ struct EverydayPlannerView: View {
             else { advancedDraft = routine }
         case .task(let task): editingTask = task
         case .wake(let occurrence, _): alarmDraft = occurrence.alarm
+        case .appointment(let appointment):
+            if appointment.kind == .therapy { store.notificationTherapy = true }
+            else { store.openAssistedLiving() }
         }
     }
 
@@ -454,7 +456,7 @@ struct EverydayPlannerView: View {
             if store.data.weeklyTasks.contains(where: { $0.id == task.id && !$0.completed }) {
                 store.toggleTask(task.id)
             }
-        case .wake: break
+        case .wake, .appointment: break
         }
     }
 
@@ -502,6 +504,9 @@ private struct EverydayEntryEditor: View {
     @State private var showDelete = false
     private var calendar: Calendar { .therapyCalendar }
     private var weekdays: [Int] { [2, 3, 4, 5, 6, 7, 1] }
+    private var location: Binding<String> {
+        Binding(get: { routine.everydayLocation ?? "" }, set: { routine.everydayLocation = String($0.prefix(200)) })
+    }
     private var once: Bool { routine.recurrenceAnchor != nil && routine.endsAt != nil }
     private var saved: Bool { store.data.routines.contains { $0.id == routine.id } }
 
@@ -520,6 +525,7 @@ private struct EverydayEntryEditor: View {
             Form {
                 Section("Eintrag") {
                     TextField("Was steht an?", text: $routine.title).accessibilityIdentifier("everyday.title")
+                    TextField("Ort (optional)", text: location)
                     TextField("Hinweis oder Checkliste", text: $routine.details, axis: .vertical).lineLimit(2...5)
                     Picker("Symbol", selection: $routine.symbol) {
                         ForEach(symbolOptions) { item in Label(item.title, systemImage: item.symbol).tag(item.symbol) }

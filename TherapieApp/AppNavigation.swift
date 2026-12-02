@@ -602,16 +602,12 @@ struct TherapySearchView: View {
 struct EverydayHubView: View {
     @EnvironmentObject private var store: AppStore
     @State private var sheet: TherapyFeature?
-    @State private var routineToComplete: RoutineOccurrence?
-    @State private var confirmRoutineCompletion = false
 
     var body: some View {
         TherapyScreen {
             VStack(spacing: 20) {
-                EverydayStatusCard()
-                TodayRoutinesCard { occurrence in routineToComplete = occurrence; confirmRoutineCompletion = true }
                 FeatureGridSection(title: "Planen & erinnern", icon: "calendar.day.timeline.left", tint: .orange,
-                                   features: TherapyFeature.features(["quiet", "routines", "tasks", "reminders", "alarms", "showers", "timeline", "checkins", "routineHistory"], data: store.data),
+                                   features: TherapyFeature.features(["routines", "quiet", "reminders", "showers", "timeline", "checkins", "routineHistory"], data: store.data),
                                    compact: true) { sheet = $0 }
                 FeatureGridSection(title: "Wenn es schwer wird", icon: "lifepreserver.fill", tint: .red,
                                    features: TherapyFeature.features(["emergency", "grounding", "methods", "ai", "groundingHistory"], data: store.data),
@@ -619,47 +615,10 @@ struct EverydayHubView: View {
                 FeatureGridSection(title: "Befinden festhalten", icon: "heart.fill", tint: .pink,
                                    features: TherapyFeature.features(["mood", "note", "weeklyEnergy", "weekReview", "photo", "audio"], data: store.data),
                                    compact: true) { sheet = $0 }
-                ShowerTodayCard()
             }
         }
-        .navigationTitle("Alltag")
+        .navigationTitle("Alltagsfunktionen")
         .sheet(item: $sheet) { feature in TherapyFeatureDestination(id: feature.id) }
-        .alert("Routine wirklich erledigt?", isPresented: $confirmRoutineCompletion, presenting: routineToComplete) { occurrence in
-            Button("Abbrechen", role: .cancel) { routineToComplete = nil }
-            Button("Ja, ich habe sie erledigt") { store.resolveRoutine(occurrence, outcome: .done); routineToComplete = nil }
-        } message: { occurrence in
-            Text("Bestätige nur, wenn du „\(store.data.routines.first { $0.id == occurrence.routineID }?.title ?? "diese Routine")“ wirklich abgeschlossen hast.")
-        }
-    }
-}
-
-/// Today's everyday numbers as glass chips.
-struct EverydayStatusCard: View {
-    @EnvironmentObject private var store: AppStore
-
-    var body: some View {
-        SwiftUI.TimelineView(.periodic(from: .now, by: 60)) { context in
-            let data = store.data
-            let open = RoutinePlanner.occurrences(data: data, now: Calendar.current.startOfDay(for: context.date), days: 1)
-                .filter { !RoutinePlanner.resolved($0, completions: data.routineCompletions) }.count
-            let tasks = data.weeklyTasks.filter { !$0.completed }.count
-            let showers = ShowerPlanner.weekCount(data, at: context.date)
-            GlassCard(emphasized: true) {
-                VStack(alignment: .leading, spacing: 14) {
-                    SectionHeader(title: "Dein Alltag heute", icon: "figure.mind.and.body", subtitle: context.date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { chips(open: open, tasks: tasks, showers: showers, goal: data.showerPreferences.weeklyGoal) }
-                        VStack(alignment: .leading, spacing: 8) { chips(open: open, tasks: tasks, showers: showers, goal: data.showerPreferences.weeklyGoal) }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func chips(open: Int, tasks: Int, showers: Int, goal: Int) -> some View {
-        TherapyChip(text: open == 0 ? "Routinen erledigt" : "\(open) Routinen offen", icon: open == 0 ? "checkmark.circle.fill" : "repeat", tint: .green)
-        TherapyChip(text: "\(tasks) Aufgaben", icon: "checklist", tint: .orange)
-        TherapyChip(text: "Duschen \(showers)/\(goal)", icon: "shower.fill", tint: .cyan)
     }
 }
 

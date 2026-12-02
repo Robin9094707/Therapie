@@ -36,9 +36,9 @@ struct BackupChecks {
         let supportClock = Date(timeIntervalSince1970: 1_790_000_000)
         data.medicalPass = MedicalPass(name: "Testpass", birthDate: Date(timeIntervalSince1970: 946684800), heightCM: 172, medications: "Eigene Angaben", allergies: "Test", contacts: "Kontakt")
         data.appleIntegration = AppleIntegrationPreferences(remindersEnabled: true, removeFinishedReminders: false, privateReminderTitles: false, alarmDelayMinutes: 15)
-        let wake = WakeAlarm(title: "Testwecker", excludedDays: [supportClock], challenge: .steps)
+        let wake = WakeAlarm(title: "Testwecker", excludedDays: [supportClock], challenge: .steps, quickRetryEnabled: true)
         data.wakeAlarms = [wake]
-        data.wakeRuns = [WakeRun(id: "wake-test", alarmID: wake.id, scheduledAt: supportClock, outcome: .completed, snoozes: 2, emergencySnoozeUsed: true, operandA: 7, operandB: 4)]
+        data.wakeRuns = [WakeRun(id: "wake-test", alarmID: wake.id, scheduledAt: supportClock, snoozes: 2, emergencySnoozeUsed: true, retryAt: supportClock.addingTimeInterval(12), operandA: 7, operandB: 4)]
         data.copingMethods = [.asmrExample, .thoughtStopExample]
         for index in data.copingMethods.indices { data.copingMethods[index].createdAt = supportClock; data.copingMethods[index].updatedAt = supportClock }
         data.emergencyPlan = PersonalEmergencyPlan(firstStep: "Reize reduzieren", steps: ["Eine Pause machen"], support: "Meine eigene Kontaktperson", methodIDs: [data.copingMethods[0].id], updatedAt: supportClock)
@@ -158,6 +158,7 @@ struct BackupChecks {
         data.routines[0].everydayMoment = .afterGettingUp
         data.routines[0].everydayExcludedDays = [supportClock]
         data.routines[0].everydayWorkdayOnly = true
+        data.routines[0].everydayLocation = "Zu Hause"
         // Kompass 6 (schema 19): quiet mode, glass preferences and Betreutes Wohnen.
         QuietPolicy.pause(&data.quietMode, categories: [.tasks, .routines], until: supportClock.addingTimeInterval(86400), now: supportClock, note: "Ruhetag")
         QuietPolicy.silence(&data.quietMode, key: "routine." + routine.id.uuidString, wholeSource: true, title: "Frühstück", category: .routines, until: nil, now: supportClock)
@@ -187,7 +188,8 @@ struct BackupChecks {
         try expect(prepared.manifest.data.assistedLivingSettings == data.assistedLivingSettings && prepared.manifest.data.assistedLivingTopics.map(\.id) == [bewoTopic.id] && prepared.manifest.data.assistedLivingAppointments[0].agreements.count == 1 && prepared.manifest.data.assistedLivingGoals.count == 1, "Betreutes Wohnen round-trips in the encrypted backup")
         try expect(prepared.manifest.data.routines[0].everydayMoment == .afterGettingUp &&
                    prepared.manifest.data.routines[0].everydayExcludedDays == [supportClock] &&
-                   prepared.manifest.data.routines[0].everydayWorkdayOnly == true, "Alltag rules survive encrypted backup")
+                   prepared.manifest.data.routines[0].everydayWorkdayOnly == true &&
+                   prepared.manifest.data.routines[0].everydayLocation == "Zu Hause", "Alltag rules and location survive encrypted backup")
         try expect(try json(prepared.manifest.data) == json(data.portableSnapshot), "All AppData fields round-trip")
         try expect(prepared.manifest.data.dashboard == data.dashboard && prepared.manifest.data.archivePreferences == data.archivePreferences, "Encrypted restore retains cards, pins and archive settings")
         try expect(prepared.manifest.data.aiConversations[0].id == data.aiConversations[0].id && prepared.manifest.data.aiConversations[0].contextDays == 14 && prepared.manifest.data.guidedCheckIns[0].tags == ["Familie"] && prepared.manifest.data.hashtagCatalog == data.hashtagCatalog, "Encrypted backup restores linked chats, context and hashtags")
