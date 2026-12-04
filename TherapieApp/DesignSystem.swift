@@ -15,7 +15,7 @@ enum TherapyDesign {
     static let isUITesting = ProcessInfo.processInfo.arguments.contains("--ui-testing")
     static let appName = "Kompass"
     static let appTagline = "Therapie & Betreutes Wohnen"
-    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "9000.0.0" }
+    static var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "10000.1.0" }
 }
 
 private struct TherapyAccentKey: EnvironmentKey {
@@ -499,68 +499,84 @@ struct TherapyLogoMark: View {
 
 // MARK: - Launch splash
 
-/// Continues the static launch screen: the logo starts exactly where the storyboard
-/// drew it, then the glass plate, colour field and title settle in before the app appears.
+/// Starts at the storyboard's exact logo size and center. It is decorative only:
+/// the root is already mounted and critical launch routes can remove the overlay immediately.
 struct TherapySplashView: View {
-    static let logoSize: CGFloat = 120
-    var onFinish: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let logoSize: CGFloat = 120
+    let onFinish: () -> Void
+    @Environment(\.therapyAccent) private var accent
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var revealed = false
     @State private var leaving = false
-    @State private var finished = false
 
     var body: some View {
-        let plate = RoundedRectangle(cornerRadius: (Self.logoSize + 36) * 0.2237, style: .continuous)
+        let ring = RoundedRectangle(cornerRadius: 38, style: .continuous)
         ZStack {
             Color(uiColor: .systemGroupedBackground)
-            AppBackground()
-                .opacity(revealed ? 1 : 0)
+            AppBackground().opacity(revealed ? 1 : 0)
 
-            Color.clear
-                .frame(width: Self.logoSize + 36, height: Self.logoSize + 36)
-                .therapyGlass(in: plate)
-                .opacity(revealed ? 1 : 0)
-                .scaleEffect(revealed || reduceMotion ? 1 : 0.82)
-
-            TherapyLogoMark(size: Self.logoSize, glow: revealed)
-                .overlay(alignment: .top) {
-                    VStack(spacing: 6) {
-                        Text(TherapyDesign.appName)
-                            .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                        Text(TherapyDesign.appTagline)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .fixedSize()
-                    .offset(y: Self.logoSize + 46 + (revealed || reduceMotion ? 0 : 12))
+            if !reduceTransparency {
+                RadialGradient(colors: [accent.color.opacity(0.20), .clear],
+                               center: .center, startRadius: 35, endRadius: 155)
+                    .frame(width: 310, height: 310)
                     .opacity(revealed ? 1 : 0)
-                }
+                ring.strokeBorder(
+                    LinearGradient(colors: [accent.color.opacity(0.52), accent.companion.opacity(0.12)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 1
+                )
+                .frame(width: 156, height: 156)
+                .scaleEffect(revealed ? 1 : 0.79)
+                .opacity(revealed ? 1 : 0)
+            }
+
+            Image("TherapyMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: Self.logoSize, height: Self.logoSize)
+                .scaleEffect(revealed ? 1.035 : 1)
         }
-        .scaleEffect(leaving && !reduceMotion ? 1.04 : 1)
+        .overlay(alignment: .center) {
+            VStack(spacing: 4) {
+                Text(TherapyDesign.appName)
+                    .font(.system(.title, design: .rounded, weight: .semibold))
+                Text(TherapyDesign.appTagline)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .frame(maxWidth: 320)
+            .padding(.horizontal, 24)
+            .visualEffect { view, geometry in
+                view.offset(y: (revealed ? 91 : 97) + geometry.size.height / 2)
+            }
+            .opacity(revealed ? 1 : 0)
+        }
         .opacity(leaving ? 0 : 1)
         .ignoresSafeArea()
         .contentShape(Rectangle())
         .onTapGesture { finish() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Kompass wird geöffnet")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("Tippen zum Überspringen")
-        .task { await run() }
-    }
-
-    private func run() async {
-        try? await Task.sleep(for: .milliseconds(reduceMotion ? 40 : 120))
-        withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.65, dampingFraction: 0.82)) { revealed = true }
-        try? await Task.sleep(for: .milliseconds(reduceMotion ? 450 : 1050))
-        finish()
+        .accessibilityHidden(true)
+        .task {
+            do {
+                try await Task.sleep(for: .milliseconds(45))
+                guard !leaving else { return }
+                withAnimation(.easeOut(duration: 0.32)) { revealed = true }
+                try await Task.sleep(for: .milliseconds(385))
+                finish()
+            } catch {
+                // A notification or accessibility setting removed the overlay.
+            }
+        }
     }
 
     private func finish() {
-        guard !finished else { return }
-        finished = true
-        withAnimation(.easeInOut(duration: reduceMotion ? 0.2 : 0.38)) { leaving = true }
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 220 : 400))
+        guard !leaving else { return }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            leaving = true
+        } completion: {
             onFinish()
         }
     }

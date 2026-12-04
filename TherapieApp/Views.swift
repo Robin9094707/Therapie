@@ -99,6 +99,7 @@ struct RootView: View {
         .sheet(item: $modal, onDismiss: presentRequested) { modalContent($0) }
         .onOpenURL { url in
             guard url.scheme == "therapie" else { return }
+            showSplash = false
             switch url.host {
             case "emergency", "medicalpass", "alarms", "apple", "methods", "grounding": store.notificationApplePage = url.host
             case "wake": store.notificationApplePage = "wake|" + url.pathComponents.dropFirst().joined(separator: "|")
@@ -119,13 +120,18 @@ struct RootView: View {
             }
         }
         .modifier(IntentRefreshModifier(appearedInBackground: $appearedInBackground, activate: activate))
-        .onChange(of: presentationRequestKey) { _, _ in presentRequested() }
+        .onChange(of: presentationRequestKey) { _, _ in
+            if store.notificationApplePage != nil || store.notificationSession { showSplash = false }
+            presentRequested()
+        }
         .onAppear {
             if UIApplication.shared.applicationState == .background {
                 // An alarm or intent launched the app invisibly: no splash, rebuild on the first visible frame.
                 appearedInBackground = true; showSplash = false
             }
-            if Self.hasPendingRoute { showSplash = false }
+            if Self.hasPendingRoute || reduceMotion || store.waitingForProtectedData || store.loadError != nil {
+                showSplash = false
+            }
             presentRequested()
         }
         .task {
@@ -156,12 +162,18 @@ struct RootView: View {
         }
         .overlay { TherapyCelebrationOverlay() }
         .overlay {
-            if showSplash {
+            if showSplash && !reduceMotion {
                 TherapySplashView {
                     showSplash = false
                     presentRequested()
                 }
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { showSplash = false }
+        }
+        .onChange(of: reduceMotion) { _, enabled in
+            if enabled { showSplash = false; presentRequested() }
         }
         .transaction { if reduceMotion { $0.animation = nil } }
         .task {

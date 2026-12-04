@@ -1,3 +1,9 @@
+## Update 10000.1.0 · Sanfterer App-Start
+
+- Das Kompass-Logo geht ohne Positionssprung vom iOS-Startbild in eine kurze Animation über; ein sanfter Farbring blendet zur bereits aufgebauten App über.
+- Bei „Bewegung reduzieren“, bei Wecker-Aktionen und bei direkten App-Links wird die Animation übersprungen.
+- Keine Änderung an gespeicherten Daten, Backups oder der App-ID.
+
 ## Update 10000.0.0 · Kompass 10
 
 - Alltag: Tagesüberblick mit nächstem Eintrag, Filter für Aufgaben, Termine und Wecker, direkte Datumsauswahl und aufgeräumte Wochenvorschau.
