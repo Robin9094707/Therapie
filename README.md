@@ -1,3 +1,9 @@
+## Update 10000.0.0 · Kompass 10
+
+- Alltag: Tagesüberblick mit nächstem Eintrag, Filter für Aufgaben, Termine und Wecker, direkte Datumsauswahl und aufgeräumte Wochenvorschau.
+- Wecker: nächste Weckzeit als eigener Bereich, aktive und ausgeschaltete Wecker getrennt, einmaliges Aussetzen mit Bestätigung und zuletzt bestätigte Aufgaben zuerst.
+- Keine Änderung am Datenschema, der App-ID oder dem Backupformat.
+
 ## Update 7100.0.0 · Kompass 7, vollendet
 
 - Therapie-Tab als ruhige Listen (Stunde, Gesprächsliste, Therapieraum, Rund um die Therapie); laufende Stunde ohne Vorlagen-Ballast, frühere Stunden auf eigener Seite.

@@ -68,57 +68,154 @@ extension AppStore {
 struct WakeAlarmHubView: View {
     @EnvironmentObject private var store: AppStore
     @State private var draft: WakeAlarm?
+    @State private var pendingSkip: WakeOccurrence?
+    private let calendar = Calendar.current
+
     private var alarms: [WakeAlarm] {
         store.data.wakeAlarms.sorted {
-            let lhs = ($0.hour, $0.minute, $0.title, $0.id.uuidString)
-            let rhs = ($1.hour, $1.minute, $1.title, $1.id.uuidString)
-            return lhs < rhs
+            ($0.hour, $0.minute, $0.title, $0.id.uuidString) < ($1.hour, $1.minute, $1.title, $1.id.uuidString)
         }
     }
 
     var body: some View {
-        let now = Date()
+        SwiftUI.TimelineView(.periodic(from: .now, by: 60)) { context in
+            alarmList(now: context.date)
+        }
+        .therapyFormStyle()
+        .navigationTitle("Wecker & Aufstehen")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $draft) { WakeAlarmEditor(alarm: $0) }
+        .confirmationDialog("Nächsten Wecker aussetzen?", isPresented: Binding(
+            get: { pendingSkip != nil },
+            set: { if !$0 { pendingSkip = nil } }
+        ), titleVisibility: .visible, presenting: pendingSkip) { occurrence in
+            Button("Einmal aussetzen") { skip(occurrence) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: { occurrence in
+            Text(occurrence.date.formatted(date: .abbreviated, time: .shortened) +
+                 " wird ausgelassen. Die übrigen Wecktage bleiben unverändert.")
+        }
+    }
+
+    private func alarmList(now: Date) -> some View {
         let occurrences = WakePlanner.occurrences(data: store.data, now: now)
-        List {
-            Section {
-                Button("Neuer Wecker", systemImage: "plus.circle.fill") { draft = WakeAlarm.newDraft() }
-                Button("AlarmKit-Zugriff erlauben", systemImage: "alarm.fill") { Task { await RoutineAlarmCoordinator.shared.requestAccess(store) } }
-                Text(store.routineAlarmStatus).font(.caption).foregroundStyle(.secondary)
-            }
-            Section("Meine Wecker") {
-                ForEach(alarms) { alarm in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Button { draft = alarm } label: { VStack(alignment: .leading) { Text(String(format: "%02d:%02d", alarm.hour, alarm.minute)).font(.system(.title, design: .rounded, weight: .semibold)); Text(alarm.title).font(.headline) } }.buttonStyle(.plain)
-                            Spacer()
-                            Toggle("Aktiv", isOn: Binding(get: { store.data.wakeAlarms.first { $0.id == alarm.id }?.enabled ?? false }, set: { enabled in var changed = alarm; changed.enabled = enabled; store.saveWakeAlarm(changed) })).labelsHidden()
+        let active = alarms.filter(\.enabled)
+        let inactive = alarms.filter { !$0.enabled }
+        let openRunIDs = Set(store.data.wakeRuns.filter { $0.outcome == nil }.map(\.id))
+        let history = store.data.wakeRuns.filter { $0.outcome != nil }.sorted {
+            ($0.finishedAt ?? $0.scheduledAt) > ($1.finishedAt ?? $1.scheduledAt)
+        }.prefix(20)
+        return List {
+            Section("Nächster Wecker") {
+                if let next = occurrences.filter({ $0.date > now }).min(by: { $0.date < $1.date }) {
+                    Button { draft = next.alarm } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(next.date.formatted(.dateTime.hour().minute()))
+                                .font(.system(.largeTitle, design: .rounded, weight: .semibold)).monospacedDigit()
+                            Text(next.alarm.title).font(.headline)
+                            Text(next.date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
+                                .font(.subheadline).foregroundStyle(.secondary)
                         }
-                        Text(alarm.weekdays.sorted().map { String(TherapyDateHelper.weekdayName($0).prefix(2)) }.joined(separator: " · ") + " · " + alarm.challenge.title).font(.caption).foregroundStyle(.secondary)
-                        if let occurrence = occurrences.first(where: { $0.alarm.id == alarm.id && $0.date > now }) {
-                            Text("Nächster: " + occurrence.date.formatted(date: .abbreviated, time: .shortened)).font(.caption)
-                            Button("Nächsten Termin aussetzen", systemImage: "forward.end") { var changed = alarm; changed.excludedDays.append(occurrence.date); store.saveWakeAlarm(changed) }.font(.caption)
-                        }
-                        if let pending = occurrences.last(where: { occurrence in
-                            occurrence.alarm.id == alarm.id && occurrence.date <= now &&
-                                store.data.wakeRuns.contains { $0.id == occurrence.id && $0.outcome == nil }
-                        }) {
-                            NavigationLink("Offene Aufgabe fortsetzen") { WakeChallengeView(route: pending.route) }
-                        }
-                    }.padding(.vertical, 6)
-                }.onDelete { offsets in
-                    let visibleAlarms = alarms
-                    let ids = Set(offsets.map { visibleAlarms[$0].id })
-                    store.data.wakeAlarms.removeAll { ids.contains($0.id) }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("wake.next")
+                } else {
+                    Label("Kein Wecker eingeplant", systemImage: "alarm")
+                        .foregroundStyle(.secondary)
                 }
-                if store.data.wakeAlarms.isEmpty { Text("Wähle Wochentage, Aufgabe und Schlummerregeln für deinen ersten Wecker.").foregroundStyle(.secondary) }
+                Button("Neuer Wecker", systemImage: "plus.circle.fill") { draft = WakeAlarm.newDraft() }
             }
-            Section("So funktioniert es") {
-                Text("AlarmKit klingelt auch bei geschlossener App. Im Aufgabenmodus startet Kompass nach dem Stoppen einen neuen Wecker. Für den Fall, dass iOS die App-Aktion unterbricht, sind zusätzliche Wecker vorgeplant.")
-                Text("iOS behält die Kontrolle über System-Stopp und Berechtigungen. In der Aufgabe gibt es außerdem einen Notfall-Stopp.").font(.footnote).foregroundStyle(.secondary)
+            if !active.isEmpty {
+                Section("Aktive Wecker") {
+                    ForEach(active) { alarm in
+                        alarmRow(alarm, occurrences: occurrences, now: now, openRunIDs: openRunIDs)
+                    }
+                    .onDelete { delete($0, from: active) }
+                }
             }
-            if !store.data.wakeRuns.isEmpty { Section("Letzte Bestätigungen") { ForEach(store.data.wakeRuns.filter { $0.outcome != nil }.prefix(20)) { run in HStack { Text(run.finishedAt ?? run.scheduledAt, style: .date); Spacer(); Text(run.outcome == .completed ? "Bestätigt" : "Notfall-Stopp").foregroundStyle(.secondary) } } } }
-        }.therapyFormStyle().navigationTitle("Wecker & Aufstehen").navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $draft) { WakeAlarmEditor(alarm: $0) }
+            if !inactive.isEmpty {
+                Section("Ausgeschaltete Wecker") {
+                    ForEach(inactive) { alarm in
+                        alarmRow(alarm, occurrences: occurrences, now: now, openRunIDs: openRunIDs)
+                    }
+                    .onDelete { delete($0, from: inactive) }
+                }
+            }
+            Section("Berechtigungen") {
+                Text(store.routineAlarmStatus).font(.subheadline).foregroundStyle(.secondary)
+                Button("AlarmKit-Zugriff erlauben", systemImage: "alarm.fill") {
+                    Task { await RoutineAlarmCoordinator.shared.requestAccess(store) }
+                }
+            }
+            if !history.isEmpty {
+                Section("Letzte Bestätigungen") {
+                    ForEach(history) { run in
+                        LabeledContent {
+                            Text(run.finishedAt ?? run.scheduledAt, style: .date).foregroundStyle(.secondary)
+                        } label: {
+                            Label(run.outcome == .completed ? "Bestätigt" : "Notfall-Stopp",
+                                  systemImage: run.outcome == .completed ? "checkmark.circle" : "stop.circle")
+                        }
+                    }
+                }
+            }
+            Section {
+                DisclosureGroup("So funktionieren Aufgabenwecker") {
+                    Text("AlarmKit kann auch bei geschlossener App klingeln. Wenn „Nach Stopp erneut klingeln“ aktiv ist, plant Kompass nach dem Stoppen einen weiteren Alarm. In der Aufgabe gibt es außerdem einen Notfall-Stopp.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func alarmRow(_ alarm: WakeAlarm, occurrences: [WakeOccurrence], now: Date, openRunIDs: Set<String>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button { draft = alarm } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(String(format: "%02d:%02d", alarm.hour, alarm.minute))
+                            .font(.system(.title2, design: .rounded, weight: .semibold)).monospacedDigit()
+                        Text(alarm.title).font(.headline)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Toggle("Wecker aktiv: " + alarm.title, isOn: Binding(
+                    get: { store.data.wakeAlarms.first { $0.id == alarm.id }?.enabled ?? false },
+                    set: { enabled in
+                        guard var current = store.data.wakeAlarms.first(where: { $0.id == alarm.id }) else { return }
+                        current.enabled = enabled
+                        store.saveWakeAlarm(current)
+                    }
+                )).labelsHidden()
+            }
+            let days = [2, 3, 4, 5, 6, 7, 1].filter { alarm.weekdays.contains($0) }
+                .map { String(TherapyDateHelper.weekdayName($0).prefix(2)) }.joined(separator: " · ")
+            Text([days, alarm.challenge.title].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+            if let next = occurrences.first(where: { $0.alarm.id == alarm.id && $0.date > now }) {
+                Button("Nächsten Termin aussetzen", systemImage: "forward.end") { pendingSkip = next }
+                    .font(.subheadline).buttonStyle(.borderless)
+            }
+            if let pending = occurrences.last(where: { $0.alarm.id == alarm.id && $0.date <= now && openRunIDs.contains($0.id) }) {
+                NavigationLink("Offene Aufgabe fortsetzen") { WakeChallengeView(route: pending.route) }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func skip(_ occurrence: WakeOccurrence) {
+        guard occurrence.date > Date(),
+              var current = store.data.wakeAlarms.first(where: { $0.id == occurrence.alarm.id }),
+              !current.excludedDays.contains(where: { calendar.isDate($0, inSameDayAs: occurrence.date) })
+        else { return }
+        current.excludedDays.append(calendar.startOfDay(for: occurrence.date))
+        store.saveWakeAlarm(current)
+    }
+
+    private func delete(_ offsets: IndexSet, from visible: [WakeAlarm]) {
+        let ids = Set(offsets.compactMap { visible.indices.contains($0) ? visible[$0].id : nil })
+        store.data.wakeAlarms.removeAll { ids.contains($0.id) }
     }
 }
 struct WakeAlarmEditor: View {

@@ -627,6 +627,44 @@ struct EverydayEntry: Identifiable {
     }
 }
 
+enum EverydayFocus: String, CaseIterable, Identifiable {
+    case all = "Alles"
+    case tasks = "Aufgaben"
+    case appointments = "Termine"
+    case alarms = "Wecker"
+
+    var id: Self { self }
+
+    func includes(_ entry: EverydayEntry) -> Bool {
+        switch (self, entry.source) {
+        case (.all, _), (.tasks, .routine), (.tasks, .task), (.appointments, .appointment), (.alarms, .wake):
+            true
+        default:
+            false
+        }
+    }
+}
+
+struct EverydayDaySummary {
+    let open: Int
+    let completed: Int
+    let skipped: Int
+    let next: EverydayEntry?
+
+    init(entries: [EverydayEntry], day: Date, now: Date, calendar: Calendar = .therapyCalendar) {
+        let local = entries.filter { calendar.isDate($0.date, inSameDayAs: day) && $0.moment != .beforeVisit }
+        let pending = local.filter { !$0.done && !$0.skipped }
+        open = pending.count
+        completed = local.filter(\.done).count
+        skipped = local.filter(\.skipped).count
+        next = calendar.isDate(day, inSameDayAs: now)
+            ? pending.filter { $0.moment == nil && $0.date >= now }.min {
+                $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date
+            }
+            : nil
+    }
+}
+
 enum EverydayPlanner {
     static func setWorkdaySkipped(_ skip: Bool, on date: Date, in data: inout AppData, calendar: Calendar = .therapyCalendar) {
         let day = calendar.startOfDay(for: date)

@@ -332,6 +332,16 @@ struct ModelChecks {
         try expect(upcoming.count == 6, "Alltag includes four routines, one older task and one wake alarm")
         try expect(upcoming.contains { $0.date == monday } && upcoming.contains { $0.date == tuesday },
                    "Alltag retains fixed clock and due date across DST")
+        try expect(upcoming.filter(EverydayFocus.tasks.includes).count == 5 &&
+                   upcoming.filter(EverydayFocus.alarms.includes).count == 1 &&
+                   upcoming.filter(EverydayFocus.appointments.includes).isEmpty,
+                   "Alltag category filters partition the schedule")
+        let reference = date("2026-03-30T04:10:00Z")
+        let summary = EverydayDaySummary(entries: Array(upcoming.reversed()), day: monday, now: reference, calendar: calendar)
+        try expect(summary.open == 3 && summary.completed == 0 && summary.skipped == 0 && summary.next?.date == monday,
+                   "Alltag summary ignores past alarms for the next entry and doesn't require sorted input")
+        let otherDay = EverydayDaySummary(entries: upcoming, day: tuesday, now: reference, calendar: calendar)
+        try expect(otherDay.open == 3 && otherDay.next == nil, "No live next marker on another day")
         try expect(RoutinePlanner.slots(data: data, now: now, calendar: calendar).isEmpty &&
                    AppleReminderPlanner.drafts(data: data, now: now, calendar: calendar).allSatisfy { $0.routineOccurrence == nil },
                    "Untimed activities never trigger a midnight alarm")

@@ -3,14 +3,20 @@ from pathlib import Path
 import plistlib
 import json
 import sys
+import re
 
 app = Path(sys.argv[1])
 info = plistlib.loads((app / "Info.plist").read_bytes())
-assert info["CFBundleShortVersionString"] == "9000.0.0"
+settings = (Path(__file__).resolve().parents[1] / "project.yml").read_text(encoding="utf-8")
+def project_setting(key, pattern):
+    matches = re.findall(rf"^    {key}: ({pattern})$", settings, re.MULTILINE)
+    assert len(matches) == 1, f"Expected a single project setting for {key}"
+    return matches[0]
+assert info["CFBundleShortVersionString"] == project_setting("MARKETING_VERSION", r"\d+\.\d+\.\d+")
 assert info["CFBundleIdentifier"] == "eu.rjuhas.therapie", "Existing app identity must be preserved"
 assert info["CFBundleDevelopmentRegion"] == "de"
 assert "de" in info["CFBundleLocalizations"]
-assert info["CFBundleVersion"] == "34", "Expected release build number"
+assert info["CFBundleVersion"] == project_setting("CURRENT_PROJECT_VERSION", r"\d+"), "Expected release build number"
 assert info["CFBundleDisplayName"] == "Kompass", "Expected the Kompass display name"
 assert "therapie" in info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], "Widget deep-link scheme missing"
 assert info["UIDeviceFamily"] == [1], "Expected a native iPhone target"
