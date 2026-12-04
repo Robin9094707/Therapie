@@ -6,6 +6,10 @@ struct EverydayPlannerView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var date = Date()
     @State private var mode: Mode = .day
+    @State private var focus: EverydayFocus = .all
+    @State private var chooseDate = false
+    @State private var calendarDraft = Date()
+    @State private var pendingWorkdayChange = false
     @State private var draft: DailyRoutine?
     @State private var advancedDraft: DailyRoutine?
     @State private var editingTask: WeeklyTask?
@@ -30,10 +34,19 @@ struct EverydayPlannerView: View {
             let today = entries.filter { calendar.isDate($0.date, inSameDayAs: date) }
             LazyVStack(alignment: .leading, spacing: 16) {
                 overview(mode == .day ? today : entries)
+                focusPicker
                 if mode == .day {
-                    dayTimeline(today)
+                    let visible = today.filter(focus.includes)
+                    if focus == .all || !visible.isEmpty { daySummary(today) }
+                    if visible.isEmpty && !today.isEmpty {
+                        emptyFocus
+                    } else {
+                        dayTimeline(visible)
+                    }
                 } else {
-                    weekOverview(entries)
+                    let visible = entries.filter(focus.includes)
+                    if focus != .all && visible.isEmpty { emptyFocus }
+                    else { weekOverview(visible) }
                 }
                 if let error = store.lastSaveError {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -56,9 +69,7 @@ struct EverydayPlannerView: View {
                     if date >= calendar.startOfDay(for: Date()), mode == .day, !workdayRules.isEmpty {
                         Button(workdaySkipped ? "Arbeitstag wieder einplanen" : "Arbeitstag aussetzen",
                                systemImage: workdaySkipped ? "arrow.uturn.backward" : "calendar.badge.minus") {
-                            var snapshot = store.data
-                            EverydayPlanner.setWorkdaySkipped(!workdaySkipped, on: date, in: &snapshot, calendar: calendar)
-                            if snapshot != store.data { store.data = snapshot }
+                            pendingWorkdayChange = true
                         }
                     }
                 } label: { Label("Hinzufügen und Optionen", systemImage: "plus") }
@@ -66,6 +77,37 @@ struct EverydayPlannerView: View {
             }
         }
         .onChange(of: date) { _, _ in showResolved = false }
+        .sheet(isPresented: $chooseDate) {
+            NavigationStack {
+                Form {
+                    DatePicker("Datum", selection: $calendarDraft, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                }
+                .environment(\.calendar, calendar)
+                .environment(\.timeZone, calendar.timeZone)
+                .navigationTitle("Zum Datum springen")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Abbrechen") { chooseDate = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Anzeigen") { date = calendarDraft; chooseDate = false }
+                    }
+                }
+            }
+        }
+        .confirmationDialog(workdaySkipped ? "Arbeitstag wieder einplanen?" : "Arbeitstag aussetzen?",
+                            isPresented: $pendingWorkdayChange, titleVisibility: .visible) {
+            Button(workdaySkipped ? "Einplanen" : "Aussetzen") {
+                var snapshot = store.data
+                EverydayPlanner.setWorkdaySkipped(!workdaySkipped, on: date, in: &snapshot, calendar: calendar)
+                if snapshot != store.data { store.data = snapshot }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Das betrifft nur deine Arbeitstagsroutinen am ausgewählten Datum.")
+        }
         .sheet(item: $draft) { EverydayEntryEditor(routine: $0, day: date) }
         .sheet(item: $advancedDraft) { RoutineEditorView(routine: $0) }
         .sheet(item: $editingTask) { WeeklyTaskEditorView(task: $0) }
@@ -124,15 +166,24 @@ struct EverydayPlannerView: View {
                 HStack(spacing: 8) {
                     arrow(-1)
                     Spacer(minLength: 0)
-                    VStack(spacing: 3) {
-                        Text(mode == .day ? date.formatted(.dateTime.weekday(.wide)) : "Kalenderwoche \(date.therapyWeek.week)")
-                            .font(.headline)
-                        Text(mode == .day ? date.formatted(.dateTime.day().month(.wide).year()) : weekLabel)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    Button {
+                        calendarDraft = date
+                        chooseDate = true
+                    } label: {
+                        VStack(spacing: 3) {
+                            Text(mode == .day ? date.formatted(.dateTime.weekday(.wide)) : "Kalenderwoche \(date.therapyWeek.week)")
+                                .font(.headline)
+                            Text(mode == .day ? date.formatted(.dateTime.day().month(.wide).year()) : weekLabel)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .multilineTextAlignment(.center)
+                        .frame(minHeight: 44)
+                        .accessibilityElement(children: .combine)
                     }
-                    .multilineTextAlignment(.center)
-                    .accessibilityElement(children: .combine)
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Öffnet die Datumsauswahl")
+                    .accessibilityIdentifier("everyday.date")
                     Spacer(minLength: 0)
                     arrow(1)
                 }
@@ -181,6 +232,59 @@ struct EverydayPlannerView: View {
         }
     }
 
+    private var focusPicker: some View {
+        Menu {
+            Picker("Plan filtern", selection: $focus) {
+                ForEach(EverydayFocus.allCases) { option in Text(option.rawValue).tag(option) }
+            }
+        } label: {
+            Label(focus == .all ? "Alle Einträge" : focus.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("everyday.filter")
+    }
+
+    private var emptyFocus: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Keine passenden Einträge", systemImage: "line.3.horizontal.decrease.circle").font(.headline)
+                Text("In dieser Ansicht gibt es keine Einträge für den gewählten Filter.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button("Alle anzeigen") { focus = .all }.buttonStyle(.glass)
+            }
+        }
+    }
+
+    @ViewBuilder private func daySummary(_ entries: [EverydayEntry]) -> some View {
+        SwiftUI.TimelineView(.periodic(from: .now, by: 60)) { context in
+            let summary = EverydayDaySummary(entries: entries, day: date, now: context.date, calendar: calendar)
+            if summary.open + summary.completed + summary.skipped > 0 {
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Tagesüberblick", systemImage: "list.bullet.rectangle")
+                            .font(.headline).accessibilityAddTraits(.isHeader)
+                        Text("\(summary.open) offen · \(summary.completed) erledigt" +
+                             (summary.skipped > 0 ? " · \(summary.skipped) ausgelassen" : ""))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        if let next = summary.next, focus.includes(next) {
+                            Button { open(next) } label: {
+                                Label("Als Nächstes: " + accessibilityTime(next) + " · " + title(next),
+                                      systemImage: "clock")
+                                    .font(.subheadline.weight(.semibold))
+                                    .multilineTextAlignment(.leading)
+                                    .frame(minHeight: 44, alignment: .leading)
+                            }
+                            .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                            .accessibilityIdentifier("everyday.next")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
     private var weekLabel: String {
         guard let start = days.first, let end = days.last else { return "" }
         return start.formatted(.dateTime.day().month()) + " bis " + end.formatted(.dateTime.day().month().year())
@@ -215,8 +319,7 @@ struct EverydayPlannerView: View {
         }
         if !scheduled.isEmpty {
             SwiftUI.TimelineView(.periodic(from: .now, by: 60)) { context in
-                let nextID = calendar.isDate(date, inSameDayAs: context.date)
-                    ? scheduled.first { $0.moment == nil && $0.date >= context.date }?.id : nil
+                let nextID = EverydayDaySummary(entries: scheduled, day: date, now: context.date, calendar: calendar).next?.id
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(dayGroups(scheduled)) { group in
                         VStack(alignment: .leading, spacing: 4) {
@@ -269,7 +372,9 @@ struct EverydayPlannerView: View {
         }
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(days, id: \.self) { day in
-                let items = (byDay[day] ?? []).filter { !$0.done && !$0.skipped }
+                let dayEntries = byDay[day] ?? []
+                let items = dayEntries.filter { !$0.done && !$0.skipped }
+                let done = dayEntries.filter(\.done).count
                 Button {
                     date = day
                     mode = .day
@@ -280,9 +385,9 @@ struct EverydayPlannerView: View {
                             Text(calendar.isDateInToday(day) ? "Heute · " + day.formatted(.dateTime.day().month()) :
                                     day.formatted(.dateTime.weekday(.wide).day().month()))
                                 .font(.headline)
-                            if items.isEmpty {
-                                Text("Nichts offen").font(.subheadline).foregroundStyle(.secondary)
-                            }
+                            Text(items.isEmpty ? (done == 0 ? "Nichts geplant" : "Alles erledigt") :
+                                 "\(items.count) offen" + (done > 0 ? " · \(done) erledigt" : ""))
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             ForEach(items.prefix(3)) { entry in
                                 Text(accessibilityTime(entry, short: true) + " · " + title(entry))
                                     .font(.subheadline)
@@ -302,7 +407,7 @@ struct EverydayPlannerView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("everyday.week.day")
-                if day != days.last { Divider() }
+                if day != days.last { Divider().padding(.leading, 50) }
             }
         }
     }

@@ -209,31 +209,45 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      - name: Read release version from the built app
+        id: version
+        run: |
+          /usr/bin/python3 - <<'PYCODE'
+          import os, plistlib, re
+          from pathlib import Path
+          path = Path("build/Build/Products/Release-iphoneos/Therapie.app/Info.plist")
+          version = plistlib.loads(path.read_bytes())["CFBundleShortVersionString"]
+          if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
+              raise SystemExit("Unexpected version: " + version)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("marketing=" + version, file=out)
+          PYCODE
+
       - name: Package recoverable source snapshots
         run: |
-          git archive --format=zip --output=Kompass-v9000.0.0-source.zip HEAD
+          git archive --format=zip --output=Kompass-v${{ steps.version.outputs.marketing }}-source.zip HEAD
 
       - name: Upload source snapshot
         uses: actions/upload-artifact@v4
         with:
-          name: Kompass-v9000.0.0-source
-          path: Kompass-v9000.0.0-source.zip
+          name: Kompass-v${{ steps.version.outputs.marketing }}-source
+          path: Kompass-v${{ steps.version.outputs.marketing }}-source.zip
           if-no-files-found: error
           retention-days: 90
 
       - name: Package IPA
         run: |
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" -print -quit)
-          rm -rf Payload Kompass-v9000.0.0.ipa
+          rm -rf Payload Kompass-v${{ steps.version.outputs.marketing }}.ipa
           mkdir Payload
           cp -R "$APP" Payload/
-          /usr/bin/zip -qry Kompass-v9000.0.0.ipa Payload
-          ls -lh Kompass-v9000.0.0.ipa
+          /usr/bin/zip -qry Kompass-v${{ steps.version.outputs.marketing }}.ipa Payload
+          ls -lh Kompass-v${{ steps.version.outputs.marketing }}.ipa
 
       - name: Upload IPA directly
         uses: actions/upload-artifact@v7
         with:
-          path: Kompass-v9000.0.0.ipa
+          path: Kompass-v${{ steps.version.outputs.marketing }}.ipa
           archive: false
           if-no-files-found: error
           retention-days: 30
